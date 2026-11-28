@@ -9,7 +9,7 @@
    language="Lua"
    purpose="All-around key manager: keyring window, walk-to key rooms, keyrecord, krk, warnkey"
    date_written="2026-06-18"
-   version="4.4"
+   version="4.5"
    save_state="y"
 >
 </plugin>
@@ -116,6 +116,8 @@ HISTORY
   v1.x KeyWarning: Crynn 24h spouse warning + missing-key list.
   v1.9-2.7 (2026-11-25): window, keyroom, tabs, keyrecord, own krk, Key
   Added, [remove]/[delete], warnkey, renamed Keycheck (same plugin id).
+  v4.5 (2026-11-28): a watched (warnkey) key's number is @R bright red
+  (CLR_WATCH) in the window and the keyroom list, was x045.
   v4.4 (2026-11-28): same-name keys told apart. Entries can hold ring_id
   (object id of their copy, keyring data field 1; GMCP has no ids).
   BuildRows shares copies across BOTH tabs (tied first, then untied in
@@ -416,7 +418,7 @@ HISTORY
 require "gmcphelper"
 
 -- Keep in step with version= above; shown on load so a reload is visible.
-local VERSION = "4.4"
+local VERSION = "4.5"
 
 -- Standard colour theme
 local CLR_TAG  = "#875FFF"   -- x099 brackets
@@ -426,6 +428,7 @@ local CLR_HI   = "#00FF87"   -- x048 good news, values, links
 local CLR_WARN = "#FFAF00"   -- errors/usage (semantic, not part of the theme)
 local CLR_MISS = "#FF0000"   -- missing keys: bright red
 local CLR_MELT = "#FF00D7"   -- x200: a key melting within MELT_HOURS
+local CLR_WATCH = "#FF0000"  -- @R: the number of a key you watch with warnkey
 
 local MELT_HOURS = 20
 
@@ -886,7 +889,7 @@ local function RowSegs(r)
   if r.status == "unsure" then mark = r.mark or " (?)" end
   local name_txt = r.key.name .. mark
   return {
-    { text = string.format(" %3d  ", KeyNum(r.tab, r.idx)), colour = r.key.warn and CLR_NAME or CLR_TAG },
+    { text = string.format(" %3d  ", KeyNum(r.tab, r.idx)), colour = r.key.warn and CLR_WATCH or CLR_TAG },
     { text = r.uid and "[go]" or " -- ", colour = r.uid and CLR_HI or CLR_TAG, code = go_code, tip = tip },
     { text = "  " },
     { text = name_txt, colour = name_colour, code = go_code, tip = tip },
@@ -1470,7 +1473,7 @@ function KeyRoomCmd(name, line, wildcards)
       if #keys[tab] == 0 then ColourNote(CLR_TAG, "black", "    none yet; keyrecord adds them.") end
       for i, k in ipairs(keys[tab]) do
         local uid, area = RoomFor(k)
-        ColourTell(k.warn and CLR_NAME or CLR_TAG, "black", string.format("  %3d  ", KeyNum(tab, i)))
+        ColourTell(k.warn and CLR_WATCH or CLR_TAG, "black", string.format("  %3d  ", KeyNum(tab, i)))
         ColourTell(CLR_MSG, "black", pad(k.name, 32))
         if uid then
           ColourTell(CLR_NAME, "black", pad(area or "", 11) .. " ")
