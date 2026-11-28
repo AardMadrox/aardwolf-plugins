@@ -10,14 +10,16 @@
    save_state="y"
    date_written="2026-06-27"
    requires="4.00"
-   version="1.4"
+   version="1.5"
    >
 <description trim="y">
 <![CDATA[
 Madrox Plugin Manager (mpm) - keeps Madrox's Aardwolf plugins up to date from
 the GitHub repo at https://github.com/AardMadrox/aardwolf-plugins
 
-  mpm              - show the plugin list with install/update/reload buttons
+  mpm              - open the plugin window (re-reads GitHub)
+  mpm list         - open the window without re-reading GitHub
+  mpm info <n>     - details for plugin number <n>
   mpm update <n>   - download and update plugin number <n>
   mpm install <n>  - install plugin number <n>
   mpm reload <n>   - reload plugin number <n>
@@ -28,6 +30,10 @@ the GitHub repo at https://github.com/AardMadrox/aardwolf-plugins
   mpm debug        - toggle debug messages
   mpm help         - show this help
 
+The window has the same buttons: [Install], [Update], [Reload], [Remove]
+(click twice), plus [ Refresh ], [ Update All ] and [ Update Manager ].
+Drag it by the title bar; it remembers where you put it.
+
 Download/reload mechanics adapted from Kelaire's Self_PluginManager
 (epic_plugin_manager), which credits Crowley's self-update code.
 ]]>
@@ -35,17 +41,17 @@ Download/reload mechanics adapted from Kelaire's Self_PluginManager
 </plugin>
 
 <!--
-MAINTAINER NOTES (added 2026-09-09)
+MAINTAINER NOTES (added 2026-09-09, window added in 1.5)
 ====================================================================
 WHAT IT DOES
   The plugin manager (mpm) for the public plugin repo at
   https://github.com/AardMadrox/aardwolf-plugins
-  It lists the published plugins with clickable Install, Update, Reload
-  and Remove buttons, and can update itself.
+  It lists the published plugins in a miniwindow with clickable Install,
+  Update, Reload and Remove buttons, and can update itself.
 
 COMMANDS
-  mpm              re read from GitHub and show the plugin list
-  mpm list         show the list without re reading GitHub
+  mpm              re read from GitHub and open the plugin window
+  mpm list         open the window without re reading GitHub
   mpm info <n>     details for plugin number n
   mpm install <n>  install plugin number n
   mpm update <n>   download and update plugin number n
@@ -69,9 +75,12 @@ HOW IT WORKS
        for each, pulls name, version and id out of the downloaded file
        with parse_field, checks IsPluginInstalled(id) and reads the local
        version with GetPluginInfo(id, 19).
-  expected and received count the outstanding requests; when they match,
-  the cache is sorted by name (so the numbering is stable) and the menu
-  renders if it was asked to.
+  pending holds the URLs still outstanding in the current build. A reply
+  whose URL is not pending (a second click of Refresh while the first
+  build was still running) is ignored, so the list never gets a plugin
+  twice. When pending is empty the cache is sorted by name (so the
+  numbering is stable) and the window redraws if it is open or was asked
+  for.
 
   parse_field matches a field on its own line, and the callers pass case
   insensitive character classes so NAME, Name and name all work.
@@ -93,9 +102,26 @@ HOW IT WORKS
   of 1.10 will compare as OLDER than 1.9 and updates will silently stop
   being offered.
 
-  The menu is drawn with Hyperlink() calls, so each entry and button is a
-  clickable command. The status marks are [x] up to date, [!] update
-  available, [ ] not installed.
+  THE WINDOW (1.5) is a themed_miniwindows ThemedTextWindow, built exactly
+  like Keycheck's keyring window: same 24 argument call, same bold
+  Consolas 13 body font, links are bracketed text whose link text is Lua
+  run in this plugin (text_rect.lua browseUrl does loadstring), so every
+  MPM_ function a link calls must be GLOBAL. The first run position is
+  wherever Keycheck's window is saved (its mw_Keycheck_keyring_windowx and
+  windowy variables, read with GetPluginVariable), or 0,0 when Keycheck
+  is not installed. After that movewindow keeps mpm's own position in
+  mpm's own variables, which is why save_state is "y".
+  A row button does not act inside the click. MPM_Click schedules
+  MPM_Run with DoAfterSpecial 0.1 seconds later, so the download,
+  UnloadPlugin and LoadPlugin run outside the hotspot callback.
+  [Remove] needs a second click within 5 seconds ([sure?]), like
+  Keycheck's [delete].
+  The window is scrolled to the top (or kept where it was, on a redraw)
+  AFTER fit_contents, because rows above the viewport get no hotspot.
+  WindowSetZOrder 99999 after show keeps it above the layout's invisible
+  drag bar, which otherwise eats clicks along the top of the screen.
+  If themed_miniwindows will not load, renderNotes prints the old
+  Hyperlink list in the output window instead.
 
   Install writes the downloaded file to GetInfo(60) plus the filename and
   calls LoadPlugin. Update writes over the EXISTING path from
@@ -108,9 +134,11 @@ HOW IT WORKS
   \r\r\n. Every plugin installed through the manager ended up with
   doubled carriage returns. Nothing broke, because MUSHclient reads them
   happily, but the installed file stopped matching the published one byte
-  for byte, so any live-against-repo comparison reported the entire file
+  for byte, so any live against repo comparison reported the entire file
   as changed. Kelaire's epic_plugin_manager, which this was adapted from,
   has the same line and the same effect.
+  Since 1.5 each write checks that io.open succeeded and says so if the
+  file is locked, instead of raising on the next line.
 
   Self update (adapted from Crowley's code via Kelaire's
   epic_plugin_manager) writes the new xml over this plugin's own file,
@@ -118,9 +146,12 @@ HOW IT WORKS
   prefix, because a plugin cannot safely reload itself inline. It sets
   script_prefix if the world has none configured.
 
+  Echoes use the standard theme: purple brackets, cyan name, white text,
+  green for values and commands. Errors are orange.
+
 DATA AND STATE
-  save_state is "y" but nothing meaningful is persisted. The cache is
-  rebuilt from GitHub each session.
+  save_state is "y" for the window position only. The cache is rebuilt
+  from GitHub each session.
 
 WHEN EDITING
   * The async library is required lazily through get_async(), with a
@@ -131,9 +162,6 @@ WHEN EDITING
     path is the asynchronous one. Do not mix them up.
   * Adding a plugin to the manager means adding its raw GitHub URL to
     plugins.list in the repo, not editing this file.
-  * None of the three writes checks that io.open succeeded. If the file is
-    locked the next line raises instead of saying so. Worth a guard, and
-    deliberately left alone in 1.3 so that release is only the mode fix.
   * Remember that an update here REINSTALLS a plugin, which loses any
     state that plugin kept in SetVariable. That is why several plugins in
     this collection keep their settings in their own .dat or .txt file
@@ -155,22 +183,37 @@ WHEN EDITING
 
 <script>
 <![CDATA[
+local VERSION  = "1.5"   -- keep in step with version= above
 local LIST_URL = "https://raw.githubusercontent.com/AardMadrox/aardwolf-plugins/main/plugins.list"
 local SELF_RAW = "https://raw.githubusercontent.com/AardMadrox/aardwolf-plugins/main/Madrox_PluginManager.xml"
 
+-- Standard theme.
+local CLR_TAG  = "#875FFF"   -- x099 brackets
+local CLR_NAME = "#00D7FF"   -- x045 name
+local CLR_MSG  = "#FFFFFF"   -- message text
+local CLR_HI   = "#00FF87"   -- x048 values, commands, good news
+local CLR_WARN = "#FFAF00"   -- errors, update available
+local CLR_MISS = "#FF0000"   -- the armed [sure?] button
+
 local cache = {}          -- array of {url, file, name, ghver, id, localver, installed}
 local initialized = false
-local expected = 0        -- how many plugin files we are waiting on
-local received = 0        -- how many have come back
+local pending = {}        -- url -> true while that plugin file is outstanding
+local outstanding = 0
 local render_when_done = false
+local loading = false     -- a list build is running
 local debug_on = false
 
-local function dbg(msg)
-   if debug_on then ColourNote("orange", "", "MPM debug: " .. tostring(msg)) end
+local function say(msg, colour)
+   ColourTell(CLR_TAG, "", "[", CLR_NAME, "", "MPM", CLR_TAG, "", "] ")
+   ColourNote(colour or CLR_MSG, "", tostring(msg))
 end
 
-local function info(msg) ColourNote("yellow", "", "MPM: " .. tostring(msg)) end
-local function err(msg)  ColourNote("white", "red", "MPM: " .. tostring(msg)) end
+local function dbg(msg)
+   if debug_on then say("debug: " .. tostring(msg), CLR_TAG) end
+end
+
+local function info(msg) say(msg) end
+local function err(msg)  say(msg, CLR_WARN) end
 
 local function get_async()
    local ok, async = pcall(require, "async")
@@ -204,12 +247,39 @@ local function file_from_url(url)
    return url:match("/([^/]+)$") or "unknown.xml"
 end
 
+-- Write a file in binary mode. "wb", NOT "w": on Windows a text-mode write
+-- turns every \n into \r\n, and the downloaded page already has \r\n, so
+-- each one became \r\r\n (1.3). Returns true, or false after saying why.
+local function write_file(path, page)
+   local f, ferr = io.open(path, "wb")
+   if not f then
+      err("Could not write " .. tostring(path) .. ": " .. tostring(ferr))
+      return false
+   end
+   f:write(page)
+   f:close()
+   return true
+end
+
+-- Read installed state again for one entry (after an action).
+local function refresh_entry(e)
+   e.installed = e.id ~= "" and IsPluginInstalled(e.id) or false
+   e.localver  = e.installed and GetPluginInfo(e.id, 19) or 0
+end
+
+local renderMenu   -- forward declaration
+
 -------------------------------------------------------------------------------
 -- Building the list (asynchronous)
 -------------------------------------------------------------------------------
 
 function mpm_on_plugin(retval, page, status, headers, full_status, request_url)
-   received = received + 1
+   if not (request_url and pending[request_url]) then
+      dbg("ignored a stale reply for " .. tostring(request_url))
+      return
+   end
+   pending[request_url] = nil
+   outstanding = outstanding - 1
    if status == 200 and page then
       local entry = {}
       entry.url       = request_url
@@ -220,8 +290,7 @@ function mpm_on_plugin(retval, page, status, headers, full_status, request_url)
                         or entry.file:gsub("%.xml$", "")
       entry.ghver     = parse_field(page, "[Vv][Ee][Rr][Ss][Ii][Oo][Nn]") or "0"
       entry.id        = parse_field(page, "[Ii][Dd]") or ""
-      entry.installed = entry.id ~= "" and IsPluginInstalled(entry.id) or false
-      entry.localver  = entry.installed and GetPluginInfo(entry.id, 19) or 0
+      refresh_entry(entry)
       table.insert(cache, entry)
       dbg(entry.name .. " gh=" .. entry.ghver .. " local=" .. tostring(entry.localver) ..
           " installed=" .. tostring(entry.installed))
@@ -230,96 +299,372 @@ function mpm_on_plugin(retval, page, status, headers, full_status, request_url)
           " (status " .. tostring(status) .. ")")
    end
 
-   if received >= expected then
+   if outstanding <= 0 then
       initialized = true
+      loading = false
       -- sort by name so numbering is stable
       table.sort(cache, function(a, b) return a.name:lower() < b.name:lower() end)
-      info("Plugin list ready (" .. #cache .. " plugins).")
-      if render_when_done then
-         render_when_done = false
-         renderMenu()
-      end
+      dbg("Plugin list ready (" .. #cache .. " plugins).")
+      renderMenu(not render_when_done, not render_when_done)
+      render_when_done = false
    end
 end
 
 function mpm_on_list(retval, page, status, headers, full_status, request_url)
    if status ~= 200 or not page then
+      loading = false
       err("Could not read the plugin list from GitHub (status " .. tostring(status) .. ").")
+      renderMenu(true, true)
       return
    end
    local async = get_async()
-   if not async then return end
+   if not async then loading = false return end
+
+   -- A newer list reply starts the count over; replies already in flight
+   -- for the same URLs still count, anything else is ignored.
+   pending = {}
+   local urls = {}
+   for line in (page .. "\n"):gmatch("(.-)\r?\n") do
+      local u = line:gsub("^%s+", ""):gsub("%s+$", "")
+      if u ~= "" and not u:match("^#") and not pending[u] then
+         table.insert(urls, u)
+         pending[u] = true
+      end
+   end
+   if #urls == 0 then
+      loading = false
+      err("The plugin list was empty.")
+      renderMenu(true, true)
+      return
+   end
 
    cache = {}
    initialized = false
-   received = 0
-   expected = 0
-
-   local urls = {}
-   for line in (page .. "\n"):gmatch("(.-)\r?\n") do
-      line = line:gsub("^%s+", ""):gsub("%s+$", "")
-      if line ~= "" and not line:match("^#") then
-         table.insert(urls, line)
-      end
-   end
-   expected = #urls
-   dbg("list has " .. expected .. " entries")
-   if expected == 0 then
-      err("The plugin list was empty.")
-      return
-   end
+   outstanding = #urls
+   dbg("list has " .. outstanding .. " entries")
    for _, u in ipairs(urls) do
       async.doAsyncRemoteRequest(u, mpm_on_plugin, "HTTPS")
    end
 end
 
 function buildCache(render)
-   render_when_done = render and true or false
+   if render then render_when_done = true end
    local async = get_async()
    if not async then return end
-   info("Reading plugin list from GitHub...")
+   pending = {}
+   outstanding = 0
+   loading = true
+   dbg("Reading plugin list from GitHub...")
    async.doAsyncRemoteRequest(LIST_URL, mpm_on_list, "HTTPS")
 end
 
 -------------------------------------------------------------------------------
--- The menu
+-- The window (themed_miniwindows, built like Keycheck's keyring window)
 -------------------------------------------------------------------------------
 
-function renderMenu()
+local gHaveWin = pcall(require, "themed_miniwindows")
+
+local WIN_ID        = "MPM_window"
+local WIN_FONT      = "Consolas"
+local WIN_FONT_SIZE = 13
+local KEYCHECK_ID   = "6b65797761726e696e673031"
+local KEYCHECK_WIN  = "Keycheck_keyring"
+
+local gWin = nil
+local pending_remove = nil   -- { n = <plugin number>, gen = <n> }
+local remove_gen = 0
+
+local gColCache = {}
+local function col(hex)
+   if not gColCache[hex] then gColCache[hex] = ColourNameToRGB(hex) end
+   return gColCache[hex]
+end
+
+-- One line of style runs plus its hyperlinks. Link positions count the
+-- VISIBLE text only, which is what TextRect indexes against.
+local function winLine(segs)
+   local styles, links, pos = {}, {}, 1
+   for _, s in ipairs(segs) do
+      if s.text ~= "" then
+         styles[#styles + 1] = { text = s.text, textcolour = col(s.colour or CLR_MSG) }
+         if s.code then
+            links[#links + 1] = { start = pos, stop = pos + #s.text - 1, text = s.code, label = s.tip }
+         end
+         pos = pos + #s.text
+      end
+   end
+   return styles, links
+end
+
+-- 1 -> "v1.0": GetPluginInfo(id, 19) hands back a number.
+local function vstr(v)
+   local t = tostring(v)
+   if t:match("^%d+$") then t = t .. ".0" end
+   return "v" .. t
+end
+
+local function pad(s, n)
+   s = tostring(s)
+   if #s >= n then return s:sub(1, n) end
+   return s .. string.rep(" ", n - #s)
+end
+
+-- First-run spot: wherever Keycheck's window is saved, else top left.
+local function start_pos()
+   local x, y = 0, 0
+   if IsPluginInstalled(KEYCHECK_ID) then
+      x = tonumber(GetPluginVariable(KEYCHECK_ID, "mw_" .. KEYCHECK_WIN .. "_windowx")) or 0
+      y = tonumber(GetPluginVariable(KEYCHECK_ID, "mw_" .. KEYCHECK_WIN .. "_windowy")) or 0
+   end
+   return x, y
+end
+
+-- Never reuse an object the library no longer knows about (a zombie window
+-- has live hotspots and no window_map entry).
+local function ensureWin()
+   if not gHaveWin then return false end
+   if gWin and not (ThemedWindowClass and ThemedWindowClass.window_map
+                    and ThemedWindowClass.window_map[WIN_ID]) then
+      gWin = nil
+      pcall(WindowDelete, WIN_ID)
+   end
+   if not gWin then
+      local x, y = start_pos()
+      local ok, w = pcall(ThemedTextWindow,
+         WIN_ID,
+         x, y,            -- first-run position; after that it stays where dragged
+         700, 600,        -- default size; fit_contents sizes it to the text
+         "Madrox Plugin Manager",
+         "center",        -- title alignment
+         true,            -- is_temporary: gives the title-bar close button
+         false,           -- resizeable
+         true,            -- text_scrollable
+         false,           -- text_selectable
+         false,           -- text_copyable
+         false,           -- url_hyperlinks: ours are explicit
+         false,           -- autowrap: rows are laid out in columns
+         WIN_FONT, WIN_FONT_SIZE,   -- title font
+         WIN_FONT, WIN_FONT_SIZE,   -- text font
+         200,             -- max lines
+         nil,             -- padding
+         true,            -- defer showing until drawn
+         false, nil,
+         "Close")
+      if not ok or not w then
+         gHaveWin = false
+         return false
+      end
+      gWin = w
+      -- Bold body text, same trick as Keycheck: redefine the TextRect's
+      -- normal font as bold so widths and hotspots use the bold font.
+      pcall(function()
+         local tr = gWin.textrect
+         WindowFont(tr.window, tr.font, WIN_FONT, WIN_FONT_SIZE, true, false, false, false, 0)
+         tr.font_height = WindowFontInfo(tr.window, tr.font, 1)
+         tr:setLineSpacing(tr.line_spacing)
+      end)
+      local prior = gWin.do_on_delete
+      gWin.do_on_delete = function(self)
+         if prior then prior(self) end
+         if gWin == self then gWin = nil end
+         pending_remove = nil
+         render_when_done = false   -- closed while loading: stay closed
+      end
+   end
+   return true
+end
+
+local function count_updates()
+   local n = 0
+   for _, e in ipairs(cache) do
+      if e.installed and not ver_ge(e.localver, e.ghver) then n = n + 1 end
+   end
+   return n
+end
+
+local function HeaderSegs()
+   local ups = count_updates()
+   local segs = {
+      { text = " " },
+      { text = "[ Refresh ]", colour = CLR_NAME, code = "MPM_Refresh()",
+        tip = "Read the plugin list from GitHub again" },
+      { text = "   " },
+   }
+   if ups > 0 then
+      segs[#segs + 1] = { text = "[ Update All (" .. ups .. ") ]", colour = CLR_HI,
+                          code = "MPM_Click('updateall', 0)", tip = "Update every out-of-date plugin" }
+   else
+      segs[#segs + 1] = { text = "[ Update All ]", colour = CLR_TAG }
+   end
+   segs[#segs + 1] = { text = "   " }
+   segs[#segs + 1] = { text = "[ Update Manager ]", colour = CLR_NAME,
+                       code = "MPM_Click('selfupdate', 0)", tip = "Check GitHub for a newer Madrox Plugin Manager" }
+   return segs
+end
+
+local function RowSegs(i, e)
+   local up_to_date = ver_ge(e.localver, e.ghver)
+   local mark, mark_colour = " ", CLR_MSG
+   if e.installed then
+      if up_to_date then mark, mark_colour = "x", CLR_HI
+      else mark, mark_colour = "!", CLR_WARN end
+   end
+   local tip = e.file .. "   GitHub " .. vstr(e.ghver) .. "   installed " ..
+               (e.installed and vstr(e.localver) or "no")
+   local segs = {
+      { text = " [", colour = CLR_TAG },
+      { text = mark, colour = mark_colour },
+      { text = "] ", colour = CLR_TAG },
+      { text = string.format("%2d  ", i), colour = CLR_TAG },
+      { text = e.name, colour = CLR_MSG, code = "MPM_Info(" .. i .. ")", tip = tip },
+      { text = string.rep(" ", math.max(1, 24 - #e.name)) },
+      { text = pad(vstr(e.ghver), 8), colour = (e.installed and not up_to_date) and CLR_HI or CLR_NAME },
+      { text = pad(e.installed and vstr(e.localver) or "--", 8),
+        colour = e.installed and (up_to_date and CLR_NAME or CLR_WARN) or CLR_TAG },
+      { text = " " },
+   }
+   local function btn(label, colour, what, t)
+      segs[#segs + 1] = { text = label, colour = colour,
+                          code = string.format("MPM_Click(%q,%d)", what, i), tip = t }
+      segs[#segs + 1] = { text = " " }
+   end
+   if not e.installed then
+      btn("[Install]", CLR_HI, "install", "Install " .. e.name)
+   else
+      if not up_to_date then
+         btn("[Update]", CLR_HI, "update", "Update " .. e.name .. " to v" .. tostring(e.ghver))
+      else
+         btn("[Reload]", CLR_NAME, "reload", "Reload " .. e.name)
+      end
+      if pending_remove and pending_remove.n == i then
+         btn("[sure?]", CLR_MISS, "remove", "Click again to unload and delete " .. e.name)
+      else
+         btn("[Remove]", CLR_WARN, "remove", "Unload and delete " .. e.name .. " (asks once more)")
+      end
+   end
+   return segs
+end
+
+-- Output-window version for when themed_miniwindows will not load.
+local function renderNotes()
    if not initialized then
-      buildCache(true)
+      if loading then info("Still reading the plugin list from GitHub...") end
       return
    end
-   ColourNote("white", "slateblue", "      [ Madrox Plugin Manager ]      ")
-   ColourNote("cyan", "", "Click a plugin name for info, or a button to act.")
+   ColourTell(CLR_TAG, "", "[ ", CLR_NAME, "", "Madrox Plugin Manager", CLR_TAG, "", " ]")
+   ColourNote(CLR_MSG, "", "  click a name for info, or a button to act")
    for i, e in ipairs(cache) do
       local up_to_date = ver_ge(e.localver, e.ghver)
+      local mark, mc = " ", CLR_MSG
       if e.installed then
-         if up_to_date then
-            ColourTell("cyan", "", " [", "green", "", "x", "cyan", "", "] ")
-         else
-            ColourTell("cyan", "", " [", "yellow", "", "!", "cyan", "", "] ")
-         end
-      else
-         ColourTell("cyan", "", " [ ] ")
+         if up_to_date then mark, mc = "x", CLR_HI else mark, mc = "!", CLR_WARN end
       end
-
+      ColourTell(CLR_TAG, "", " [", mc, "", mark, CLR_TAG, "", "] ")
       Hyperlink("mpm info " .. i, string.format("%2d. %-20s", i, e.name),
-                "Plugin info", "skyblue", "black", 0, 1)
-      ColourTell("white", "", "v" .. tostring(e.ghver) .. " ")
-
+                "Plugin info", CLR_MSG, "black", false, true)
+      ColourTell(CLR_NAME, "", " v" .. tostring(e.ghver) .. " ")
       if not e.installed then
-         Hyperlink("mpm install " .. i, "[Install]", "Install this plugin", "darkorange", "black", 0, 1)
+         Hyperlink("mpm install " .. i, "[Install]", "Install this plugin", CLR_HI, "black", false, true)
       elseif not up_to_date then
-         Hyperlink("mpm update " .. i, "[Update]", "Download and update", "darkorange", "black", 0, 1)
-         Hyperlink("mpm remove " .. i, "[Remove]", "Unload and delete", "red", "black", 0, 1)
+         Hyperlink("mpm update " .. i, "[Update]", "Download and update", CLR_HI, "black", false, true)
+         ColourTell(CLR_MSG, "", " ")
+         Hyperlink("mpm remove " .. i, "[Remove]", "Unload and delete", CLR_WARN, "black", false, true)
       else
-         Hyperlink("mpm reload " .. i, "[Reload]", "Reload this plugin", "teal", "black", 0, 1)
-         Hyperlink("mpm remove " .. i, "[Remove]", "Unload and delete", "red", "black", 0, 1)
+         Hyperlink("mpm reload " .. i, "[Reload]", "Reload this plugin", CLR_NAME, "black", false, true)
+         ColourTell(CLR_MSG, "", " ")
+         Hyperlink("mpm remove " .. i, "[Remove]", "Unload and delete", CLR_WARN, "black", false, true)
       end
-      ColourNote("white", "", "")
+      ColourNote(CLR_MSG, "", "")
    end
-   ColourNote("cyan", "", "[x]=up to date  [!]=update available  [ ]=not installed")
+   ColourTell(CLR_TAG, "", " [", CLR_HI, "", "x", CLR_TAG, "", "] ", CLR_MSG, "", "up to date  ")
+   ColourTell(CLR_TAG, "", "[", CLR_WARN, "", "!", CLR_TAG, "", "] ", CLR_MSG, "", "update available  ")
+   ColourNote(CLR_TAG, "", "[ ] ", CLR_MSG, "", "not installed")
+end
+
+-- Draw the list. only_if_open: redraw an open window, never pop one up
+-- (used after background rebuilds). keep_scroll: stay where you were.
+renderMenu = function(only_if_open, keep_scroll)
+   if only_if_open and not gWin then return end
+   if not ensureWin() then
+      if not only_if_open then renderNotes() end
+      return
+   end
+   local keep = nil
+   if keep_scroll and gWin.textrect then
+      keep = tonumber(gWin.textrect.display_start_line)
+   end
+   gWin:clear(false)
+
+   local s, l = winLine(HeaderSegs())
+   gWin:add_text(s, false, l)
+   gWin:add_text(winLine { { text = " " } }, false, {})
+
+   if loading then
+      gWin:add_text(winLine { { text = " Reading the plugin list from GitHub...", colour = CLR_HI } }, false, {})
+   end
+
+   if not initialized then
+      if not loading then
+         gWin:add_text(winLine {
+            { text = " No list yet. Click ", colour = CLR_MSG },
+            { text = "[ Refresh ]", colour = CLR_NAME },
+            { text = " to read it from GitHub.", colour = CLR_MSG },
+         }, false, {})
+      end
+   else
+      local inst = 0
+      for _, e in ipairs(cache) do if e.installed then inst = inst + 1 end end
+      local ups = count_updates()
+      gWin:add_text(winLine {
+         { text = " " .. #cache, colour = CLR_HI },
+         { text = " plugins   ", colour = CLR_MSG },
+         { text = tostring(inst), colour = CLR_HI },
+         { text = " installed   ", colour = CLR_MSG },
+         { text = ups > 0 and (ups .. " update" .. (ups == 1 and "" or "s") .. " available") or "all up to date",
+           colour = ups > 0 and CLR_WARN or CLR_HI },
+      }, false, {})
+      gWin:add_text(winLine { { text = " " } }, false, {})
+      gWin:add_text(winLine {
+         { text = "      #   ", colour = CLR_NAME },
+         { text = pad("Plugin", 24), colour = CLR_NAME },
+         { text = pad("GitHub", 8), colour = CLR_NAME },
+         { text = pad("Yours", 8), colour = CLR_NAME },
+      }, false, {})
+      for i, e in ipairs(cache) do
+         s, l = winLine(RowSegs(i, e))
+         gWin:add_text(s, false, l)
+      end
+   end
+
+   gWin:add_text(winLine { { text = " " } }, false, {})
+   gWin:add_text(winLine {
+      { text = " [", colour = CLR_TAG }, { text = "x", colour = CLR_HI }, { text = "] ", colour = CLR_TAG },
+      { text = "up to date   ", colour = CLR_MSG },
+      { text = "[", colour = CLR_TAG }, { text = "!", colour = CLR_WARN }, { text = "] ", colour = CLR_TAG },
+      { text = "update available   ", colour = CLR_MSG },
+      { text = "[ ] ", colour = CLR_TAG },
+      { text = "not installed", colour = CLR_MSG },
+   }, false, {})
+   gWin:add_text(winLine {
+      { text = " Click a name for details.  ", colour = CLR_TAG },
+      { text = "[Remove]", colour = CLR_WARN },
+      { text = " unloads and deletes the file (click twice).", colour = CLR_TAG },
+   }, false, {})
+   gWin:add_text(winLine {
+      { text = " ", colour = CLR_TAG },
+      { text = "mpm help", colour = CLR_HI },
+      { text = " lists the typed commands.", colour = CLR_TAG },
+   }, false, {})
+
+   pcall(function() gWin:fit_contents(2000, 600) end)
+   -- Scroll AFTER fitting: add_text follows the newest line like a console,
+   -- and rows above the viewport get no hotspot when drawn.
+   pcall(function() gWin:set_scroll(keep or 1) end)
+   gWin:draw()
+   gWin:show()
+   -- The layout's invisible drag bar (z 154) eats clicks on windows under it.
+   pcall(WindowSetZOrder, WIN_ID, 99999)
+   pcall(Repaint)
 end
 
 -------------------------------------------------------------------------------
@@ -354,20 +699,15 @@ function cmdInstall(n)
    local page, status = download(e.url)
    if status ~= 200 or not page then err("Download failed (status " .. tostring(status) .. ").") return end
    local path = GetInfo(60) .. e.file
-   -- "wb", NOT "w".  On Windows a text-mode write turns every \n into
-   -- \r\n, and the downloaded page already has \r\n, so each one became
-   -- \r\r\n - every plugin this installed ended up with doubled carriage
-   -- returns.  MUSHclient loads them anyway, so it went unnoticed for a
-   -- long time, but the file no longer matches the one on GitHub byte for
-   -- byte and every diff reports the whole file as changed.  Binary mode
-   -- writes exactly what was downloaded.  1.3.
-   local f = io.open(path, "wb"); f:write(page); f:close()
+   if not write_file(path, page) then return end
    LoadPlugin(path)
+   refresh_entry(e)
    info(e.name .. " installed.")
+   renderMenu(true, true)
    buildCache(false)
 end
 
-function cmdUpdate(n)
+function cmdUpdate(n, no_rebuild)
    local e = get_entry(n); if not e then return end
    if not (e.id ~= "" and IsPluginInstalled(e.id)) then
       info(e.name .. " is not installed. Use 'mpm install " .. tostring(n) .. "'.")
@@ -382,10 +722,15 @@ function cmdUpdate(n)
    if status ~= 200 or not page then err("Download failed (status " .. tostring(status) .. ").") return end
    local path = GetPluginInfo(e.id, 6)
    UnloadPlugin(e.id)
-   local f = io.open(path, "wb"); f:write(page); f:close()   -- "wb": see cmdInstall
+   if not write_file(path, page) then
+      LoadPlugin(path)   -- put the old copy back
+      return
+   end
    LoadPlugin(path)
+   refresh_entry(e)
    info(e.name .. " updated.")
-   buildCache(false)
+   renderMenu(true, true)
+   if not no_rebuild then buildCache(false) end
 end
 
 function cmdReload(n)
@@ -393,6 +738,8 @@ function cmdReload(n)
    if e.id ~= "" and IsPluginInstalled(e.id) then
       info("Reloading " .. e.name .. " ...")
       ReloadPlugin(e.id)
+      refresh_entry(e)
+      renderMenu(true, true)
    else
       info(e.name .. " is not installed. Use 'mpm install " .. tostring(n) .. "'.")
    end
@@ -408,6 +755,8 @@ function cmdRemove(n)
    UnloadPlugin(e.id)
    local ok, rerr = os.remove(path)
    if ok then info("Removed " .. e.name .. ".") else err("Could not delete file: " .. tostring(rerr)) end
+   refresh_entry(e)
+   renderMenu(true, true)
    buildCache(false)
 end
 
@@ -417,10 +766,55 @@ function cmdUpdateAll()
    for i, e in ipairs(cache) do
       if e.id ~= "" and IsPluginInstalled(e.id) and not ver_ge(e.localver, e.ghver) then
          any = true
-         cmdUpdate(i)
+         cmdUpdate(i, true)
       end
    end
-   if not any then info("Everything is already up to date.") end
+   if any then buildCache(false) else info("Everything is already up to date.") end
+end
+
+-------------------------------------------------------------------------------
+-- Window buttons. Link text is Lua run here, so these must be global.
+-- A button never acts inside the click: MPM_Click schedules MPM_Run.
+-------------------------------------------------------------------------------
+
+function MPM_Refresh()
+   buildCache(false)        -- the open window redraws itself when it lands
+   renderMenu(true, true)   -- show "Reading..." straight away
+end
+
+function MPM_Info(n)
+   showInfo(n)
+end
+
+function MPM_RemoveExpire(gen)
+   if pending_remove and pending_remove.gen == gen then
+      pending_remove = nil
+      renderMenu(true, true)
+   end
+end
+
+function MPM_Click(what, n)
+   if what == "remove" then
+      if not (pending_remove and pending_remove.n == n) then
+         remove_gen = remove_gen + 1
+         pending_remove = { n = n, gen = remove_gen }
+         DoAfterSpecial(5, "MPM_RemoveExpire(" .. remove_gen .. ")", sendto.script)
+         renderMenu(true, true)
+         return
+      end
+      pending_remove = nil
+   end
+   DoAfterSpecial(0.1, string.format("MPM_Run(%q,%d)", what, n), sendto.script)
+end
+
+function MPM_Run(what, n)
+   if     what == "install"    then cmdInstall(n)
+   elseif what == "update"     then cmdUpdate(n)
+   elseif what == "reload"     then cmdReload(n)
+   elseif what == "remove"     then cmdRemove(n)
+   elseif what == "updateall"  then cmdUpdateAll()
+   elseif what == "selfupdate" then cmdSelfUpdate()
+   end
 end
 
 -------------------------------------------------------------------------------
@@ -436,7 +830,7 @@ function mpm_self_check(retval, page, status, headers, full_status, request_url)
       return
    end
    info("Updating manager from v" .. tostring(mine) .. " to v" .. tostring(raw_version) .. " ...")
-   local f = io.open(GetPluginInfo(GetPluginID(), 6), "wb"); f:write(page); f:close()   -- "wb": see cmdInstall
+   if not write_file(GetPluginInfo(GetPluginID(), 6), page) then return end
    if "" == GetAlphaOption("script_prefix") then SetAlphaOption("script_prefix", "\\\\\\") end
    Execute(GetAlphaOption("script_prefix") .. "DoAfterSpecial(1, \"ReloadPlugin('" .. GetPluginID() .. "')\", sendto.script)")
    info("Manager updated - reloading.")
@@ -454,39 +848,51 @@ end
 
 function showInfo(n)
    local e = get_entry(n); if not e then return end
-   ColourNote("white", "slateblue", e.name)
-   ColourNote("cyan", "", "  GitHub version: v" .. tostring(e.ghver))
-   ColourNote("cyan", "", "  Installed: " .. (e.installed and ("v" .. tostring(e.localver)) or "no"))
-   ColourNote("cyan", "", "  File: " .. e.file)
+   ColourTell(CLR_TAG, "", "[", CLR_NAME, "", e.name, CLR_TAG, "", "]")
+   ColourNote(CLR_MSG, "", "")
+   ColourNote(CLR_MSG, "", "  GitHub version: ", CLR_HI, "", "v" .. tostring(e.ghver))
+   ColourNote(CLR_MSG, "", "  Installed:      ", CLR_HI, "", e.installed and ("v" .. tostring(e.localver)) or "no")
+   ColourNote(CLR_MSG, "", "  File:           ", CLR_HI, "", e.file)
 end
 
 function showHelp()
-   ColourNote("white", "slateblue", "      Madrox Plugin Manager - help      ")
+   ColourTell(CLR_TAG, "", "[", CLR_NAME, "", "Madrox Plugin Manager", CLR_TAG, "", "]")
+   ColourNote(CLR_MSG, "", " v" .. VERSION .. " help")
    local lines = {
-      "mpm              - re-read from GitHub and show the plugin list",
-      "mpm list         - show the list without re-reading GitHub",
-      "mpm update <n>   - update plugin number <n>",
-      "mpm install <n>  - install plugin number <n>",
-      "mpm reload <n>   - reload plugin number <n>",
-      "mpm remove <n>   - unload and delete plugin <n>",
-      "mpm updateall    - update everything out of date",
-      "mpm check        - re-read the list from GitHub",
-      "mpm selfupdate   - update this manager",
-      "mpm debug        - toggle debug messages",
-      "mpm help         - this help",
+      { "mpm",              "re-read from GitHub and open the plugin window" },
+      { "mpm check",        "re-read the list from GitHub" },
+      { "mpm debug",        "toggle debug messages" },
+      { "mpm help",         "this help" },
+      { "mpm info <n>",     "details for plugin number <n>" },
+      { "mpm install <n>",  "install plugin number <n>" },
+      { "mpm list",         "open the window without re-reading GitHub" },
+      { "mpm reload <n>",   "reload plugin number <n>" },
+      { "mpm remove <n>",   "unload and delete plugin <n>" },
+      { "mpm selfupdate",   "update this manager" },
+      { "mpm update <n>",   "update plugin number <n>" },
+      { "mpm updateall",    "update everything out of date" },
    }
-   for _, l in ipairs(lines) do ColourNote("cyan", "", "  " .. l) end
+   table.sort(lines, function(a, b) return a[1] < b[1] end)
+   for _, l in ipairs(lines) do
+      ColourNote(CLR_HI, "", "  " .. pad(l[1], 17), CLR_MSG, "", l[2])
+   end
 end
 
 function mpmMain(name, line, wc)
    local first, rest = (wc[1] or ""):match("(%S*)%s*(.*)")
    -- plain "mpm" always re-reads from GitHub so versions are live; "mpm list" shows the cached view
-   if first == nil or first == "" then buildCache(true); return end
+   if first == nil or first == "" then
+      buildCache(true)
+      renderMenu(false, false)   -- window up now, "Reading..." until the list lands
+      return
+   end
    first = first:lower()
 
    if     first == "help"      then showHelp()
-   elseif first == "check"     then buildCache(true)
-   elseif first == "list"      then renderMenu()
+   elseif first == "check"     then buildCache(true); renderMenu(true, true)
+   elseif first == "list"      then
+      if not initialized and not loading then buildCache(true) end
+      renderMenu(false, false)
    elseif first == "info"      then showInfo(rest)
    elseif first == "install"   then cmdInstall(rest)
    elseif first == "update"    then cmdUpdate(rest)
@@ -503,12 +909,14 @@ function mpmMain(name, line, wc)
 end
 
 function OnPluginInstall()
-   ColourNote("white", "slateblue", "Madrox Plugin Manager loaded. Type 'mpm' for the plugin list.")
+   ColourTell(CLR_TAG, "", "[", CLR_NAME, "", "MPM", CLR_TAG, "", "] ")
+   ColourNote(CLR_MSG, "", "Madrox Plugin Manager v" .. VERSION .. " loaded. Type ",
+              CLR_HI, "", "mpm", CLR_MSG, "", " for the plugin window.")
    buildCache(false)
 end
 
 function OnPluginEnable()
-   if not initialized then buildCache(false) end
+   if not initialized and not loading then buildCache(false) end
 end
 ]]>
 </script>

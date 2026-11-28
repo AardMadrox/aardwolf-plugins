@@ -33,11 +33,12 @@ self-contained `.xml` file in the [`plugins/`](plugins/) folder.
 ## Easiest way to install & stay updated: the Plugin Manager
 
 Install **`Madrox_PluginManager.xml`** once (see steps below), then just type
-**`mpm`** in the MUD. You'll get a clickable list of all the plugins with
+**`mpm`** in the MUD. A window opens listing all the plugins with
 **Install / Update / Reload / Remove** buttons and version indicators, so you can
 grab new ones and keep existing ones current without touching files by hand.
+Drag it by its title bar and it remembers where you put it.
 
-- `mpm` — show the list
+- `mpm` — open the plugin window
 - `mpm updateall` — update everything that's out of date
 - `mpm selfupdate` — update the manager itself
 - `mpm help` — full command list
