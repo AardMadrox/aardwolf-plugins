@@ -9,7 +9,7 @@
    language="Lua"
    purpose="All-around key manager: keyring window, walk-to key rooms, keyrecord, krk, warnkey"
    date_written="2026-06-18"
-   version="4.3"
+   version="4.4"
    save_state="y"
 >
 </plugin>
@@ -116,6 +116,17 @@ HISTORY
   v1.x KeyWarning: Crynn 24h spouse warning + missing-key list.
   v1.9-2.7 (2026-11-25): window, keyroom, tabs, keyrecord, own krk, Key
   Added, [remove]/[delete], warnkey, renamed Keycheck (same plugin id).
+  v4.4 (2026-11-28): same-name keys told apart. Entries can hold ring_id
+  (object id of their copy, keyring data field 1; GMCP has no ids).
+  BuildRows shares copies across BOTH tabs (tied first, then untied in
+  list order), so one Mistridge gate key no longer shows the Sub Gallows
+  gate key as had. Ties: Key Added -> pending note (name, zone) ->
+  AssignPending on the next keyring read (entry from the zone you are in,
+  else the only one of that name off the ring; newest = highest id,
+  inferred); keyid <#> / krk <#> name the entry. Only names listed 2+
+  times are tied automatically; a closed window still gets a quiet
+  "ids" read for those. keyrecord also finds a listed key on the OTHER
+  tab (a key moved with [move]) instead of adding it twice.
   v4.3 (2026-11-28): auto refresh. A Key Added line (put / replace on
   the keyring) for a key on either tab, while the window is open,
   schedules KW_AutoRefresh 1s later (gen counter: a burst = one read;
@@ -361,10 +372,19 @@ HISTORY
   </alias>
   <alias
     enabled="y"
-    match="^krk$"
+    match="^krk(?:\s+(\d+))?\s*$"
     regexp="y"
     name="Krk"
     script="KrkCmd"
+    sequence="100"
+  >
+  </alias>
+  <alias
+    enabled="y"
+    match="^keyid(?:\s+(\d+)(?:\s+(clear))?)?\s*$"
+    regexp="y"
+    name="KeyId"
+    script="KeyIdCmd"
     sequence="100"
   >
   </alias>
@@ -396,7 +416,7 @@ HISTORY
 require "gmcphelper"
 
 -- Keep in step with version= above; shown on load so a reload is visible.
-local VERSION = "4.3"
+local VERSION = "4.4"
 
 -- Standard colour theme
 local CLR_TAG  = "#875FFF"   -- x099 brackets
@@ -517,7 +537,7 @@ local function CopyKey(k)
   return { name = k.name, from = tostring(k.from or "?"), area = tostring(k.area or ""),
            room = tonumber(k.room), rough = (k.rough == true) or nil,
            cmd = (type(k.cmd) == "string" and k.cmd ~= "") and k.cmd or nil,
-           warn = (k.warn == true) or nil }
+           warn = (k.warn == true) or nil, ring_id = tonumber(k.ring_id) }
 end
 
 -- disk_text = the file's contents as this plugin last read or wrote them.
@@ -545,6 +565,7 @@ local function SaveData()
       if k.rough then extra = extra .. ", rough = true" end
       if k.cmd then extra = extra .. string.format(", cmd = %q", k.cmd) end
       if k.warn then extra = extra .. ", warn = true" end
+      if k.ring_id then extra = extra .. string.format(", ring_id = %.0f", k.ring_id) end
       out[#out + 1] = string.format("      { name = %q, from = %q, area = %q, room = %s%s },\n",
         k.name, k.from or "?", k.area or "", k.room and tostring(k.room) or "nil", extra)
     end
@@ -788,29 +809,57 @@ end
 -- Match the captured keyring against one tab. Returns rows + shortfall.
 -- status: "ok", "missing", or "unsure" (a doubled name where you hold some
 -- but not all, so which one is gone cannot be told).
+-- Copies are shared out across BOTH tabs, so one "a gate key" on the ring
+-- can never count for two entries. An entry tied to a copy (ring_id = its
+-- object id, see keyid / krk <#>) gets that copy; the copies nobody is
+-- tied to go to the untied entries of that name in list order (201 first).
 local function BuildRows(tab, have)
-  local list = keys[tab]
-  local want = {}
-  for _, k in ipairs(list) do
-    local n = k.name:lower()
-    want[n] = (want[n] or 0) + 1
-  end
-  local seen, rows, short, counted = {}, {}, 0, {}
-  for i, k in ipairs(list) do
-    local n = k.name:lower()
-    seen[n] = (seen[n] or 0) + 1
-    local got = have[n] and #have[n] or 0
-    local status = "ok"
-    if got == 0 then status = "missing"
-    elseif got < want[n] then status = "unsure" end
-    if not counted[n] then
-      counted[n] = true
-      if got < want[n] then short = short + (want[n] - got) end
+  local by_name = {}
+  for _, t in ipairs(TABS) do
+    for _, k in ipairs(keys[t]) do
+      local n = k.name:lower()
+      by_name[n] = by_name[n] or {}
+      table.insert(by_name[n], k)
     end
+  end
+  local ring_of, status_of, mark_of, extra_short = {}, {}, {}, {}
+  for n, ents in pairs(by_name) do
+    local copies, used = have[n] or {}, {}
+    for _, k in ipairs(ents) do
+      if k.ring_id then
+        for ci, c in ipairs(copies) do
+          if not used[ci] and c.id == k.ring_id then
+            used[ci], ring_of[k], status_of[k] = true, c, "ok"
+            break
+          end
+        end
+      end
+    end
+    local left, rest = {}, {}
+    for ci, c in ipairs(copies) do if not used[ci] then left[#left + 1] = c end end
+    for _, k in ipairs(ents) do if not ring_of[k] then rest[#rest + 1] = k end end
+    for j, k in ipairs(rest) do
+      ring_of[k] = left[j]
+      if #left == 0 then status_of[k] = "missing"
+      elseif #left >= #rest then status_of[k] = "ok"
+      else
+        status_of[k] = "unsure"
+        mark_of[k] = string.format(" (%d of %d?)", #left, #rest)
+      end
+    end
+    if #left > 0 and #left < #rest then extra_short[n] = #rest - #left end
+  end
+  local rows, short, unsure_here = {}, 0, {}
+  for i, k in ipairs(keys[tab]) do
+    local n = k.name:lower()
+    local status = status_of[k] or "missing"
+    if status == "missing" then short = short + 1 end
+    if status == "unsure" then unsure_here[n] = (unsure_here[n] or 0) + 1 end
     local uid, area = RoomFor(k)
     rows[#rows + 1] = { tab = tab, idx = i, key = k, status = status, uid = uid,
-                        area = area or "", ring = have[n] and have[n][seen[n]] or nil }
+                        area = area or "", ring = ring_of[k], mark = mark_of[k] }
   end
+  for n, c in pairs(unsure_here) do short = short + math.min(c, extra_short[n] or 0) end
   return rows, short
 end
 
@@ -834,7 +883,7 @@ local function RowSegs(r)
   local tip = r.uid and ("Walk to room " .. r.uid .. " for " .. r.key.name) or nil
   local name_colour = (r.status ~= "ok") and CLR_MISS or (melting and CLR_MELT or CLR_MSG)
   local mark = ""
-  if r.status == "unsure" then mark = " (1 of 2?)" end
+  if r.status == "unsure" then mark = r.mark or " (?)" end
   local name_txt = r.key.name .. mark
   return {
     { text = string.format(" %3d  ", KeyNum(r.tab, r.idx)), colour = r.key.warn and CLR_NAME or CLR_TAG },
@@ -1130,8 +1179,11 @@ end
 -- (someone on a long redo) never warns until it is back on the ring. Returns { k, secs, live, due } per watched key.
 local function UpdateMelt(have)
   local now, soonest, status = os.time(), nil, {}
+  local rows_of = {}
   for _, e in ipairs(Watched()) do
-    local r = have[e.k.name:lower()] and have[e.k.name:lower()][1]
+    rows_of[e.tab] = rows_of[e.tab] or BuildRows(e.tab, have)
+    local row = rows_of[e.tab][e.i]
+    local r = row and row.status == "ok" and row.ring or nil
     local live = r ~= nil and r.secs ~= nil and r.secs > 0
     local secs = live and r.secs or 0
     status[#status + 1] = { k = e.k, secs = secs, live = live, due = live and secs < MELT_HOURS * 3600 }
@@ -1253,6 +1305,12 @@ local HELP = {
                                  "moves around (needs Search and Destroy's area list)." },
   { "keyroom <#> clear",         "Forget key <#>'s room." },
   { "krk",                       "Put the key in your inventory on your keyring (keyring replace key)." },
+  { "krk <#>",                   "Same for key <#>, and ties the copy that goes on to key <#> (for two",
+                                 "keys with the same name, like the Mistridge and Gallows gate keys)." },
+  { "keyid",                     "List the keys tied to their own copy on your keyring." },
+  { "keyid <#>",                 "Tie key <#> to the copy of its name on your keyring now, so a key",
+                                 "with the same name from another area shows as missing, not had." },
+  { "keyid <#> clear",           "Forget key <#>'s tie." },
   { "warnkey",                   "List the keys you are watching." },
   { "warnkey <#>",               "Watch key <#> (again to stop): under " .. MELT_HOURS .. "h left you get a",
                                  "[Gather Keys] warning, repeated every 2 hours until it is replaced.",
@@ -1304,6 +1362,9 @@ function KeyCheckHelp(name, line, wildcards)
     "Getting any key on your list runs its pickup command (krk unless the list",
     "says otherwise), so keys go straight onto your keyring, and the keyring's",
     "reply shows as a green Key Added.",
+    "Two keys with the same name are told apart by the copy each one is tied",
+    "to: one going on the ring in its own area ties itself (or use krk <#> /",
+    "keyid <#>), so one copy on the ring never counts for both.",
     "Keys you watch with warnkey get a [Gather Keys] warning (only to you) once",
     "they are under " .. MELT_HOURS .. " hours: on keycheck, and on its own every 2 hours",
     "until the key is replaced. One that has already expired off your keyring",
@@ -1509,6 +1570,161 @@ local function StartKeyringCapture(mode)
   SendNoEcho("keyring data")
 end
 
+-- ---------------- tying a key to its own copy ----------------
+-- Keys can share a name (Mistridge and Gallows Hill both have "a gate
+-- key") and keyring data only gives the name, so each entry can be tied to
+-- its copy's object id (ring_id; keyring data field 1, the same number
+-- identify shows; GMCP has no item ids). Only names on the list more than
+-- once need it. A key going on the ring (Key Added) leaves a pending note;
+-- the next keyring read gives the new copy to the entry from the area you
+-- are in, else the one entry of that name whose copy is not on the ring.
+-- keyid <#> / krk <#> name the entry outright.
+local pending_ids = {}   -- { name, zone, at, target = entry, once, report }
+local PENDING_SECS = 120
+
+local function ParseHave(lines)
+  local have = {}
+  for _, entry in ipairs(lines) do
+    local f = SplitFields(entry)
+    if f[3] then
+      local nm = CleanName(f[3])
+      have[nm] = have[nm] or {}
+      table.insert(have[nm], { id = tonumber(f[1]), secs = tonumber(f[8]) or -1 })
+    end
+  end
+  return have
+end
+
+local function EntriesNamed(n)
+  local out = {}
+  for _, t in ipairs(TABS) do
+    for _, k in ipairs(keys[t]) do
+      if k.name:lower() == n then out[#out + 1] = k end
+    end
+  end
+  return out
+end
+
+local function NeedsIds()
+  for _, p in ipairs(pending_ids) do
+    if p.target or #EntriesNamed(p.name) >= 2 then return true end
+  end
+  return false
+end
+
+-- Give new copies to their entries. Returns true if a ring_id changed.
+local function AssignPending(have)
+  local changed, keep, now = false, {}, os.time()
+  for _, p in ipairs(pending_ids) do
+    local ents = EntriesNamed(p.name)
+    local done, alive = false, false
+    for _, k in ipairs(ents) do if k == p.target then alive = true end end
+    if p.target and not alive then done = true                 -- deleted meanwhile
+    elseif not p.target and #ents == 1 then done = true         -- nothing to tell apart
+    elseif #ents >= 1 then
+      local copies, claimed = have[p.name] or {}, {}
+      for _, k in ipairs(ents) do
+        if k ~= p.target and k.ring_id then claimed[k.ring_id] = true end
+      end
+      local best = nil
+      for _, c in ipairs(copies) do
+        if c.id and not claimed[c.id] and (not best or c.id > best) then best = c.id end
+      end
+      local target = p.target
+      if best and not target then
+        local here = {}
+        for _, k in ipairs(ents) do
+          local z = RoomZone(k.room)
+          if (z and z == p.zone) or (not z and p.zone ~= "" and
+              CleanName(k.area) == CleanName(NiceArea(p.zone))) then
+            here[#here + 1] = k
+          end
+        end
+        if #here == 1 then
+          target = here[1]
+        else
+          local present, off = {}, {}
+          for _, c in ipairs(copies) do if c.id then present[c.id] = true end end
+          for _, k in ipairs(ents) do
+            if not (k.ring_id and present[k.ring_id]) then off[#off + 1] = k end
+          end
+          if #off == 1 then target = off[1] end
+        end
+      end
+      if best and target then
+        if target.ring_id ~= best then
+          target.ring_id = best
+          changed = true
+        end
+        done = true
+        if p.report then p.report(target, best) end
+      end
+    end
+    if not done then
+      if p.once or now - p.at >= PENDING_SECS then
+        if p.report and p.once then p.report(nil) end
+      else
+        keep[#keep + 1] = p
+      end
+    end
+  end
+  pending_ids = keep
+  return changed
+end
+
+local function TieNote(k)
+  return function(target, id)
+    if target then
+      KeyNote("Tied " .. target.name .. " (" .. (target.area ~= "" and target.area or target.from or "?") ..
+              ") to its copy on your keyring.", CLR_HI)
+    else
+      KeyNote("No copy of " .. k.name .. " on your keyring that is free to tie (another " ..
+              "key with that name holds it, or it is not on the ring).", CLR_WARN)
+    end
+  end
+end
+
+-- keyid <#>: tie key <#> to the copy of its name on your keyring now.
+-- keyid <#> clear: forget the tie. keyid: list the ties.
+function KeyIdCmd(name, line, wildcards)
+  Sync()
+  local num = tonumber(wildcards[1] or "")
+  if not num then
+    local any = false
+    for _, tab in ipairs(TABS) do
+      for i, k in ipairs(keys[tab]) do
+        if k.ring_id then
+          any = true
+          KeyNote(string.format("#%d %s (%s) is tied to object %.0f.", KeyNum(tab, i), k.name,
+                  k.area ~= "" and k.area or "?", k.ring_id))
+        end
+      end
+    end
+    if not any then KeyNote("No keys are tied yet. keyid <#> ties one to its copy on your keyring.") end
+    return
+  end
+  local tab, i = FromNum(num)
+  local k = tab and keys[tab][i]
+  if not k then
+    KeyNote("No key #" .. num .. ". keyroom lists them.", CLR_WARN)
+    return
+  end
+  if (wildcards[2] or "") ~= "" then
+    k.ring_id = nil
+    Save()
+    KeyNote("#" .. num .. " " .. k.name .. " is no longer tied to a copy.")
+    RedrawIfOpen()
+    return
+  end
+  if capture_mode then
+    KeyNote("Busy reading your keyring; try again in a moment.", CLR_WARN)
+    return
+  end
+  pending_ids[#pending_ids + 1] = { name = k.name:lower(), zone = "", at = os.time(), target = k,
+                                    once = true, report = TieNote(k) }
+  StartKeyringCapture("ids")
+end
+
 -- ---------------- pickups and keyrecord ----------------
 -- keyrecord notes the room you stand in, then watches get / receive / steal /
 -- gives-you / buy lines. A moment after the last one it asks for invdata and
@@ -1666,15 +1882,22 @@ end
 -- area, see SameKey) gets its room set, preferring the entry with the same
 -- source; anything else is a new key at the end of that tab.
 local function RecordKey(item, from)
-  local list = keys[rec.tab]
   local want = CleanName(item)
-  local hit = nil
-  for i, k in ipairs(list) do
-    if SameKey(k, want, from) then
-      if not hit then hit = i end
-      if CleanName(k.from) == CleanName(from) then hit = i break end
+  -- look on the recording tab first, then the other one: a key you moved
+  -- with [move] is updated where it is, not added twice
+  local order = { rec.tab }
+  for _, t in ipairs(TABS) do if t ~= rec.tab then order[#order + 1] = t end end
+  local hit, hit_tab = nil, nil
+  for _, t in ipairs(order) do
+    for i, k in ipairs(keys[t]) do
+      if SameKey(k, want, from) then
+        if not hit then hit, hit_tab = i, t end
+        if CleanName(k.from) == CleanName(from) then hit, hit_tab = i, t break end
+      end
     end
+    if hit then break end
   end
+  local list = keys[hit_tab or rec.tab]
   local k, idx, new
   if hit then
     k, idx, new = list[hit], hit, false
@@ -1697,7 +1920,7 @@ local function RecordKey(item, from)
       wander = seen
     end
   end
-  return idx, new, wander
+  return idx, new, wander, hit_tab or rec.tab
 end
 
 local function FinishRecord()
@@ -1743,8 +1966,8 @@ local function FinishRecord()
     if not done[n] then
       done[n] = true
       if on_ring[n] then
-        local idx, new, wander = RecordKey(L.item, L.from)
-        got[#got + 1] = { item = L.item, from = L.from, idx = idx, new = new, wander = wander }
+        local idx, new, wander, ktab = RecordKey(L.item, L.from)
+        got[#got + 1] = { item = L.item, from = L.from, idx = idx, new = new, wander = wander, tab = ktab }
       else
         notkey[#notkey + 1] = L.item
       end
@@ -1760,9 +1983,10 @@ local function FinishRecord()
   end
 
   Save()
-  local tab, uid, rname = rec.tab, rec.uid, rec.rname
+  local uid, rname = rec.uid, rec.rname
   StopRecording()
   for _, g in ipairs(got) do
+    local tab = g.tab
     ColourTell(CLR_TAG, "black", "[")
     ColourTell(CLR_NAME, "black", "Keycheck")
     ColourTell(CLR_TAG, "black", "] ")
@@ -1884,8 +2108,28 @@ end
 -- krk alias: "keyring replace key" swaps the key in your inventory onto the
 -- keyring (or puts it there if you had none). Sent without echo; the reply
 -- is swapped for "Key Added" by KeyAdded below.
+-- krk <#>: same, with a keyword from key <#>'s name ("key", else its last
+-- word), and the copy that goes on is tied to key <#>.
 function KrkCmd(name, line, wildcards)
-  SendNoEcho("keyring replace key")
+  local num = tonumber(wildcards[1] or "")
+  if not num then
+    SendNoEcho("keyring replace key")
+    return
+  end
+  Sync()
+  local tab, i = FromNum(num)
+  local k = tab and keys[tab][i]
+  if not k then
+    KeyNote("No key #" .. num .. ". keyroom lists them.", CLR_WARN)
+    return
+  end
+  local lname = k.name:lower()
+  local kw = (" " .. lname .. " "):find("[^%a]key[^%a]") and "key" or (lname:match("(%a+)%s*$") or "key")
+  for j = #pending_ids, 1, -1 do
+    if pending_ids[j].target and pending_ids[j].name == lname then table.remove(pending_ids, j) end
+  end
+  pending_ids[#pending_ids + 1] = { name = lname, zone = "", at = os.time(), target = k, report = TieNote(k) }
+  SendNoEcho("keyring replace " .. kw)
 end
 
 -- "You replace <key> on your keyring." / "You put <key> on your keyring."
@@ -1911,24 +2155,41 @@ end
 function KeyAdded(name, line, wildcards)
   ColourNote(CLR_HI, "black", "Key Added")
   local item = line:match("^You %a+ (.+) on your keyring%.$")
-  if gWin and last_have and item and OnList(item) then
-    auto_gen = auto_gen + 1
-    DoAfterSpecial(1, "KW_AutoRefresh(" .. auto_gen .. ",0)", sendto.script)
+  if not item or not (OnList(item) or rec) then return end
+  local n = CleanName(item)
+  local named = false     -- a krk <#> already waits for this name
+  for _, p in ipairs(pending_ids) do
+    if p.target and p.name == n then named = true end
   end
+  if not named then
+    local _, zone = HereRoom()
+    pending_ids[#pending_ids + 1] = { name = n, zone = zone or "", at = os.time() }
+  end
+  auto_gen = auto_gen + 1
+  DoAfterSpecial(1, "KW_AutoRefresh(" .. auto_gen .. ",0)", sendto.script)
 end
 
 -- Runs a second after the last Key Added. Busy reading the keyring for
 -- something else (keyrecord, keycheck)? Try again shortly, a few times.
 function KW_AutoRefresh(gen, tries)
   gen, tries = tonumber(gen), tonumber(tries) or 0
-  if gen ~= auto_gen or not (gWin and last_have) then return end
+  if gen ~= auto_gen then return end
+  local window = gWin and last_have
+  if not window and not NeedsIds() then
+    AssignPending({})      -- drops the notes for names on the list once
+    return
+  end
   if capture_mode then
     if tries < 5 then
       DoAfterSpecial(2, "KW_AutoRefresh(" .. gen .. "," .. (tries + 1) .. ")", sendto.script)
     end
     return
   end
-  KW_Refresh(true)
+  if window then
+    KW_Refresh(true)
+  else
+    StartKeyringCapture("ids")
+  end
 end
 
 -- {/invdata} seen: stop collecting and hand the lines to whoever asked
@@ -1966,10 +2227,20 @@ function KeyringEnd(name, line, wildcards)
   EnableTrigger("KeyringStart", false)
   EnableTrigger("KeyringEnd", false)
   Sync()   -- keycheck, keyrecord and the warnkey reminder all save after this
+  local seen_have = ParseHave(keyring_lines)
 
   if capture_mode == "record" then
     capture_mode = nil
     if rec then FinishRecord() end
+    -- after FinishRecord, so a key it just added can be tied too
+    if AssignPending(seen_have) then Save() end
+    return
+  end
+  if AssignPending(seen_have) then Save() end
+  if capture_mode == "ids" then
+    capture_mode = nil
+    if last_have then last_have = seen_have end
+    RedrawIfOpen()
     return
   end
   local mode = capture_mode
