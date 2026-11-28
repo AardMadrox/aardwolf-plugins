@@ -9,7 +9,7 @@
    language="Lua"
    purpose="All-around key manager: keyring window, walk-to key rooms, keyrecord, krk, warnkey"
    date_written="2026-06-18"
-   version="4.2"
+   version="4.3"
    save_state="y"
 >
 </plugin>
@@ -116,6 +116,11 @@ HISTORY
   v1.x KeyWarning: Crynn 24h spouse warning + missing-key list.
   v1.9-2.7 (2026-11-25): window, keyroom, tabs, keyrecord, own krk, Key
   Added, [remove]/[delete], warnkey, renamed Keycheck (same plugin id).
+  v4.3 (2026-11-28): auto refresh. A Key Added line (put / replace on
+  the keyring) for a key on either tab, while the window is open,
+  schedules KW_AutoRefresh 1s later (gen counter: a burst = one read;
+  waits up to 5 x 2s if another keyring read is running), which runs
+  KW_Refresh(true): redraw in place with no "Refreshed" line.
   v4.2 (2026-11-27): keyrecord matched a listed key by NAME only, so a
   Gallows Hill "a gate key" moved the Mistridge "a gate key" to Gallows.
   Now the area must match too (SameKey: the entry's room -> mapper db
@@ -391,7 +396,7 @@ HISTORY
 require "gmcphelper"
 
 -- Keep in step with version= above; shown on load so a reload is visible.
-local VERSION = "4.2"
+local VERSION = "4.3"
 
 -- Standard colour theme
 local CLR_TAG  = "#875FFF"   -- x099 brackets
@@ -1276,6 +1281,7 @@ function KeyCheckHelp(name, line, wildcards)
     { "[ 201 ]  [ Sub ]", "Tabs: keys for level 201, and keys you gather below 201." },
     { "",                 "Click a tab to switch." },
     { "[ Refresh ]",      "Read your keyring again: shows a key you took off by hand, new timers." },
+    { "",                 "(It refreshes by itself when a key on your list goes on the keyring.)" },
     { "[ Remove All ]",   "Take every key on the open tab off your keyring. Click twice; the list stays." },
     { "[go]",             "Walk there with the mapper (the key name works too)." },
     { "[remove]",         "Take that key off your keyring (it goes to your inventory)." },
@@ -1782,13 +1788,15 @@ end
 
 -- set by [ Refresh ]: the next keycheck result redraws in place
 local refreshing = false
+local refresh_quiet = false    -- auto refresh after Key Added: no "Refreshed" line
 
 -- [ Refresh ] click: read the keyring again and redraw in place (same tab,
 -- same scroll), so a key taken off by hand or a timer that changed shows.
-function KW_Refresh()
+function KW_Refresh(quiet)
   if capture_mode then return end
   Sync()
   refreshing = true
+  refresh_quiet = quiet and true or false
   manual_check = true
   last_warn = os.time()
   StartKeyringCapture("check")
@@ -1884,8 +1892,43 @@ end
 -- are gagged (omit_from_output) and shown as a green "Key Added".
 -- "<key> will expire before the one already on your keyring." is gagged
 -- with no note: the newer copy stays on the ring, nothing was added.
+--
+-- A key on your list going on the ring while the Keyring window is open
+-- also redraws the window (quietly, same tab and scroll) a second later;
+-- several keys in a row make one refresh.
+local auto_gen = 0
+
+local function OnList(name)
+  local want = CleanName(name)
+  for _, tab in ipairs(TABS) do
+    for _, k in ipairs(keys[tab]) do
+      if k.name:lower() == want then return true end
+    end
+  end
+  return false
+end
+
 function KeyAdded(name, line, wildcards)
   ColourNote(CLR_HI, "black", "Key Added")
+  local item = line:match("^You %a+ (.+) on your keyring%.$")
+  if gWin and last_have and item and OnList(item) then
+    auto_gen = auto_gen + 1
+    DoAfterSpecial(1, "KW_AutoRefresh(" .. auto_gen .. ",0)", sendto.script)
+  end
+end
+
+-- Runs a second after the last Key Added. Busy reading the keyring for
+-- something else (keyrecord, keycheck)? Try again shortly, a few times.
+function KW_AutoRefresh(gen, tries)
+  gen, tries = tonumber(gen), tonumber(tries) or 0
+  if gen ~= auto_gen or not (gWin and last_have) then return end
+  if capture_mode then
+    if tries < 5 then
+      DoAfterSpecial(2, "KW_AutoRefresh(" .. gen .. "," .. (tries + 1) .. ")", sendto.script)
+    end
+    return
+  end
+  KW_Refresh(true)
 end
 
 -- {/invdata} seen: stop collecting and hand the lines to whoever asked
@@ -1962,9 +2005,12 @@ function KeyringEnd(name, line, wildcards)
   last_have = have
 
   local was_refresh = refreshing
-  refreshing = false
+  local was_quiet = refresh_quiet
+  refreshing, refresh_quiet = false, false
   local rows, short = BuildRows(cur_tab, have)
-  if was_refresh then
+  if was_refresh and was_quiet then
+    -- auto refresh after Key Added: just redraw
+  elseif was_refresh then
     KeyNote(string.format("Refreshed: %d of %d %s keys on your keyring.", #rows - short, #rows, cur_tab),
             short > 0 and CLR_MISS or CLR_HI)
   elseif #rows == 0 then
@@ -1979,7 +2025,10 @@ function KeyringEnd(name, line, wildcards)
   -- warnkey: a watched key under MELT_HOURS gets a [Gather Keys] line in
   -- x099 / x045; a live one above that shows its time left; an expired or
   -- missing one says nothing (it shows red in the window anyway).
-  for _, e in ipairs(UpdateMelt(have)) do
+  -- An auto refresh still updates the melt time but prints nothing.
+  local melt = UpdateMelt(have)
+  if was_quiet then melt = {} end
+  for _, e in ipairs(melt) do
     local s = e.secs
     local left = string.format("%dd %dh %dm", math.floor(s / 86400),
                                math.floor((s % 86400) / 3600), math.floor((s % 3600) / 60))
