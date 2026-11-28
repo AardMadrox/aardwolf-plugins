@@ -116,8 +116,8 @@ HISTORY
   v1.x KeyWarning: Crynn 24h spouse warning + missing-key list.
   v1.9-2.7 (2026-11-25): window, keyroom, tabs, keyrecord, own krk, Key
   Added, [remove]/[delete], warnkey, renamed Keycheck (same plugin id).
-  v4.5 (2026-11-28): a watched (warnkey) key's number is @R bright red
-  (CLR_WATCH) in the window and the keyroom list, was x045.
+  v4.5 (2026-11-28): the window's top line ends with "warnkey = <the
+  keys you watch>"; every key number is x099 (a watched one was x045).
   v4.4 (2026-11-28): same-name keys told apart. Entries can hold ring_id
   (object id of their copy, keyring data field 1; GMCP has no ids).
   BuildRows shares copies across BOTH tabs (tied first, then untied in
@@ -428,7 +428,6 @@ local CLR_HI   = "#00FF87"   -- x048 good news, values, links
 local CLR_WARN = "#FFAF00"   -- errors/usage (semantic, not part of the theme)
 local CLR_MISS = "#FF0000"   -- missing keys: bright red
 local CLR_MELT = "#FF00D7"   -- x200: a key melting within MELT_HOURS
-local CLR_WATCH = "#FF0000"  -- @R: the number of a key you watch with warnkey
 
 local MELT_HOURS = 20
 
@@ -889,7 +888,7 @@ local function RowSegs(r)
   if r.status == "unsure" then mark = r.mark or " (?)" end
   local name_txt = r.key.name .. mark
   return {
-    { text = string.format(" %3d  ", KeyNum(r.tab, r.idx)), colour = r.key.warn and CLR_WATCH or CLR_TAG },
+    { text = string.format(" %3d  ", KeyNum(r.tab, r.idx)), colour = CLR_TAG },
     { text = r.uid and "[go]" or " -- ", colour = r.uid and CLR_HI or CLR_TAG, code = go_code, tip = tip },
     { text = "  " },
     { text = name_txt, colour = name_colour, code = go_code, tip = tip },
@@ -984,7 +983,7 @@ local function ShowKeyWindow(keep_scroll)
       { text = ", then get the key.", colour = CLR_TAG },
     }, false, {})
   else
-    s, l = winLine {
+    local head = {
       { text = " Keyring " .. cur_tab .. ": ", colour = CLR_MSG },
       { text = tostring(#rows - short), colour = CLR_HI },
       { text = " of ", colour = CLR_MSG },
@@ -993,6 +992,19 @@ local function ShowKeyWindow(keep_scroll)
       { text = short > 0 and ("   " .. short .. " missing") or "   all present",
         colour = short > 0 and CLR_MISS or CLR_HI },
     }
+    -- then the keys you watch with warnkey, by name (either tab)
+    local watched = {}
+    for _, tab in ipairs(TABS) do
+      for _, k in ipairs(keys[tab]) do
+        if k.warn then watched[#watched + 1] = k.name end
+      end
+    end
+    if #watched > 0 then
+      head[#head + 1] = { text = "   warnkey", colour = CLR_NAME }
+      head[#head + 1] = { text = " = ", colour = CLR_MSG }
+      head[#head + 1] = { text = table.concat(watched, ", "), colour = CLR_HI }
+    end
+    s, l = winLine(head)
     gWin:add_text(s, false, l)
 
     local function section(title, want_ok)
@@ -1473,7 +1485,7 @@ function KeyRoomCmd(name, line, wildcards)
       if #keys[tab] == 0 then ColourNote(CLR_TAG, "black", "    none yet; keyrecord adds them.") end
       for i, k in ipairs(keys[tab]) do
         local uid, area = RoomFor(k)
-        ColourTell(k.warn and CLR_WATCH or CLR_TAG, "black", string.format("  %3d  ", KeyNum(tab, i)))
+        ColourTell(CLR_TAG, "black", string.format("  %3d  ", KeyNum(tab, i)))
         ColourTell(CLR_MSG, "black", pad(k.name, 32))
         if uid then
           ColourTell(CLR_NAME, "black", pad(area or "", 11) .. " ")
