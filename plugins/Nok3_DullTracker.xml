@@ -14,7 +14,7 @@
    purpose="Aardwolf Character Development Tracking (Rewrite of SharpTracker)"
    save_state="y"   
    requires="4.70"
-   version="3.2"
+   version="3.4"
    >
 <description trim="n">
 		<![CDATA[
@@ -43,7 +43,7 @@ THIRD PARTY PLUGIN WITH LOCAL PATCHES. This is Nokfah's DullTracker (a
   single digit: 2.8, 2.9, then 3.0 - never 2.10, which reads as 2.1).
   The exception is a comment-only change: leave the version alone then,
   so mpm offers nobody a pointless reinstall that resets their saved
-  state. The version history is 2.1, 2.5, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2 - all local.
+  state. The version history is 2.1, 2.5, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2, 3.3, 3.4 - all local.
 
 WHAT IT DOES
   Aardwolf character development tracking: campaigns, quests, global
@@ -215,6 +215,48 @@ THE LOCAL PATCHES, in the order they appear
      60s since the last end line), and the real join line "You have now
      joined Global Quest # N" also starts the gq timer. The old join
      pattern ("joined the quest") is kept in case that wording still shows.
+
+  7. BONUS EXP AND QP LINES ARE CATCH-ALL (v3.3, 2026-11-29).
+     xp_bonus takes ANY "You receive N bonus experience points ..." line,
+     not just "in honor of / courtesy of / to rejoice", so custom
+     celebration wording ("for Aardwolf's 30th birthday") is counted. The
+     daily blessing exp line moved into expTriggers so it feeds XPR (it
+     folds into the kill it came with). New qp_bonus takes ANY "You
+     receive N bonus quest points ..." line except the daily blessing;
+     the exact double qp wording was never seen in a log, so this is a
+     net, not a match for a known line. Negative lookaheads keep the
+     daily blessing lines out of the catch-alls so nothing counts twice.
+     The timed-session XPR still skips every line containing "bonus".
+
+  8. CP AND QUEST TIMES COME FROM SND'S FINISHED ROW (v3.4, 2026-12-01).
+     The headline time on a cp/quest report and the "best" later read back
+     from SnDdb.db were two different clocks. dull timed the run itself and
+     reported at ~0.1s, before SnD had written its row (about half a second
+     after the completion line); SnD then stamped its own end_time, and with
+     whole second os.time() on both sides the same run could read one second
+     longer in the db. Result: a "best 2m 16s" on one report and a
+     "best 2m 17s" on the next for the same run.
+
+     Now EndTimer notes when a cp/quest finished, and the report waits
+     (SnDPending, polling every SNDW.STEP via DoAfterSpecial, giving up after
+     SNDW.WAIT seconds) until SnD's finished row is there. SnDSettle then
+     takes BOTH the start and the duration from that row, so the headline,
+     the folded in "current run" and every later best/avg all use one number.
+     SnDFinishedRow finds the row by END time: the newest completed row of
+     that type that ended within SNDW.SLACK seconds of the completion line.
+     Matching on start instead would miss a run dull was reloaded during.
+     A row over SND_OPEN_START_MAX is not adopted. If SnD never writes the
+     row (no SnD, no db, locked db) it falls back to dull's own timer after
+     the wait, exactly as before.
+
+     Also fixed in the same change: SND_TYPE_CP / SND_TYPE_QUEST and the
+     status constants were local declarations placed AFTER EndTimer, so
+     EndTimer saw them as nil globals. SnDTrueStart (patch 2) was therefore
+     erroring inside its pcall on every call and silently returning the
+     fallback - it had never actually run from EndTimer. The constants now
+     sit above EndTimer. Expect patch 2 to start doing something for the
+     first time: it still only ever moves a start earlier, within the 6h
+     bound.
 
 THE XPR FIGURES, which are easy to get wrong
   XPR is SECONDS PER 1000 EXP, so LOWER is faster.
@@ -862,7 +904,7 @@ WHEN EDITING
 	-- client package uses both 18 and 19 - and because after `dull reload` the banner is the
 	-- only way to tell which build actually loaded. KEEP IT IN STEP WITH version= at the
 	-- top of this file.
-	local VERSION = "3.2"
+	local VERSION = "3.4"
 	
 	local defaultSettings = {
 		channel = "default",
@@ -1349,7 +1391,13 @@ WHEN EDITING
 		--  the same split-XP line and firing XPIncrease once per segment, which inflated
 		--  the XPR rate any time a kill line had a + in it - not just during double exp.)
 		{ func = "IncrementField", attributes = { field = "xp_mob", gag = "xp" }, match = "^You receive (?<amount>[0-9]+(?:\\+[0-9]+)*) experience points?\\.$" },
-	    { func = "IncrementField", attributes = { field = "xp_bonus", gag = "xp" }, match = "^You receive (?<amount>[0-9]+) bonus experience points? (in honor of|courtesy of|to rejoice)" },
+		-- LOCAL PATCH (v3.3): ANY "You receive N bonus experience points ..." line, whatever
+		-- the reason after it (superhero, double, "for Aardwolf's 30th birthday", ...),
+		-- except the daily blessing, which has its own field just below. It used to need
+		-- "in honor of|courtesy of|to rejoice" and silently missed custom celebration wording.
+		{ func = "IncrementField", attributes = { field = "xp_bonus", gag = "xp" }, match = "^You receive (?<amount>[0-9,]+) bonus experience points?(?! from your daily blessing)\\b" },
+		-- LOCAL PATCH (v3.3): moved here from the general list so the blessing exp feeds XPR.
+		{ func = "IncrementField", attributes = { field = "xp_daily", gag = "xp" }, match = "^You receive (?<amount>[0-9,]+) bonus experience points? from your daily blessing\\b" },
 		{ func = "IncrementField", attributes = { field = "xp_rare", gag = "rare" }, match = "^You receive (?<amount>[0-9]+) 'rare kill' experience bonus\\.$" },	
 	}
 	
@@ -1380,7 +1428,11 @@ WHEN EDITING
 		{ func = "IncrementField", attributes = { field = "qp_cp_daily" }, group="cp_capture", enabled="n", match = "^You receive (?<amount>[0-9]+) quest points? bonus for your first campaign completed today\\.$" },		
 		{ func = "IncrementField", attributes = { field = "qp_gq_mob" }, group="gq_mob_capture", enabled="n", match = "^(?<amount>[0-9]+) quest points? awarded\\.$" },
 		{ func = "IncrementField", attributes = { field = "qp_gq_win" }, group="gq_win_capture", enabled="n", match = "^Reward of (?<amount>[0-9]+) quest points added\\.$" },
-		{ func = "IncrementField", attributes = { field = "qp_db" }, match = "^.* blesses you with (?<amount>[0-9]+) bonus quest points\\.$" },			
+		{ func = "IncrementField", attributes = { field = "qp_db" }, match = "^.* blesses you with (?<amount>[0-9,]+) bonus quest points?\\b" },
+		-- LOCAL PATCH (v3.3): ANY "You receive N bonus quest points ..." line (double qp,
+		-- celebrations) except the daily blessing one, which qp_q_db above already takes.
+		-- Lands in the QP totals as "bonus"; it is not folded into the per-quest report line.
+		{ func = "IncrementField", attributes = { field = "qp_bonus" }, match = "^You receive (?<amount>[0-9,]+) bonus quest points?(?! from your daily blessing)\\b" },			
 		
 		-- tp		
 		{ func = "IncrementField", attributes = { field = "tp_cp" }, group="cp_capture", enabled="n", match = "^\\s*Reward of (?<amount>[0-9]+) trivia points? added\\.$" },		
@@ -1487,8 +1539,7 @@ WHEN EDITING
 		-- uniquely identifiable on its own.
 		   		
 		
-		-- expx		
-		{ func = "IncrementField", attributes = { field = "xp_daily", gag = "xp" }, match = "^You receive (?<amount>[0-9]+) bonus experience points? from your daily blessing\\.$" },
+		-- expx: the daily blessing exp line now lives in expTriggers (LOCAL PATCH v3.3)
 		
 		-- practices
 		{ func = "IncrementField", attributes = { field = "pr_lvl" }, match = "^You gain [0-9]+ hit points, [0-9]+ mana, [0-9]+ moves, (?<amount>[0-9]+) practices? and [0-9]+ trains?\\.$" },
@@ -2341,9 +2392,26 @@ WHEN EDITING
 		levelTaken[triggerAttr[name]["field"]] = tonumber(GetGmcp("char.status.level"))
 	end
 	
-	function EndTimer(name, line, wildcards)			
+	-- LOCAL PATCH (v3.4): SnD's history constants, moved up from the "Best / average
+	-- completion times" section. They used to be declared as locals AFTER EndTimer, so
+	-- EndTimer saw them as nil globals and SnDTrueStart quietly fell back every time.
+	local SND_TYPE_QUEST  = 1
+	local SND_TYPE_CP     = 3
+	local SND_STATUS_DONE = 2
+	local SND_STATUS_OPEN = 1   -- taken, not finished yet - the row is still being written
+
+	-- LOCAL PATCH (v3.4): waiting for SnD's finished row, so a cp/quest report uses the same
+	-- duration SnD stores (see SnDSettle). One table rather than several locals.
+	--   ended / deadline : per timer, when the completion line was seen / when to stop waiting
+	--   WAIT   seconds to wait for the row before falling back to dull's own timer
+	--   STEP   seconds between looks
+	--   SLACK  a finished row counts as this run if it ended no earlier than this many
+	--          seconds before the completion line (SnD stamps it ~0.5s AFTER)
+	local SNDW = { ended = {}, deadline = {}, WAIT = 4, STEP = 0.5, SLACK = 2 }
+
+	function EndTimer(name, line, wildcards)
 		local timer = triggerAttr[name]["field"]
-		
+
 		-- LOCAL PATCH: the duplicate check is by time now. It used to be a flag that only a
 		-- gq START line cleared, so joining a gq after it had started (no start line seen)
 		-- left the flag set from the previous gq and the win was thrown away unreported.
@@ -2373,8 +2441,15 @@ WHEN EDITING
 			timers[timer].start = SnDTrueStart(SND_TYPE_QUEST, timers[timer].start)
 		end
 
-		timers[timer].last = os.time() - timers[timer].start		
-		
+		timers[timer].last = os.time() - timers[timer].start
+
+		-- LOCAL PATCH (v3.4): hold the report until SnD's finished row exists, then take the
+		-- start and duration from it (SnDSettle). Own figure above is the fallback.
+		if (timer == "cp" or timer == "quest") then
+			SNDW.ended[timer] = os.time()
+			SNDW.deadline[timer] = os.time() + SNDW.WAIT
+		end
+
 		-- Add the timer to the queue and queue the report after a second
 		-- to make sure all the related data is captured by the triggers		
 		-- double exp is the exception						
@@ -2390,15 +2465,30 @@ WHEN EDITING
 
 	function ReportTimers()
 		-- This isn't really a queue anymore :P
-		-- lazy fixes for life	
+		-- lazy fixes for life
+		local waiting = false
 		for timer, report in pairs(timerQueue) do
 			if report then
-				ReportTimer(timer)
+				-- LOCAL PATCH (v3.4): a cp/quest waits for SnD's row; everything else goes now
+				if (SnDPending(timer)) then
+					waiting = true
+				else
+					ReportTimer(timer)
+				end
 			end
-		end		
+		end
+
+		if (waiting) then
+			DoAfterSpecial(SNDW.STEP, "ReportTimers()", sendto.script)
+		end
 	end
 
 	function ReportTimer(timer)
+		-- LOCAL PATCH (v3.4): one last look at SnD's row (also covers a report flushed early by
+		-- the next EndTimer), then stop waiting either way.
+		SnDSettle(timer)
+		SNDW.ended[timer] = nil
+
 		local report = timers[timer].disp()
 
 		if settings.report == "y" then
@@ -2449,10 +2539,7 @@ WHEN EDITING
 	                                  -- SnD's own 3 min: see note 4 in the maintainer notes.
 	TIME_CAP_GQ            = 45 * 60  -- global quests; only catches a broken timer
 
-	local SND_TYPE_QUEST  = 1
-	local SND_TYPE_CP     = 3
-	local SND_STATUS_DONE = 2
-	local SND_STATUS_OPEN = 1   -- taken, not finished yet - the row is still being written
+	-- (SND_TYPE_* and SND_STATUS_* now live above EndTimer - see note 8.)
 
 	local GQ_TIMES_KEEP = 200   -- how many gq durations to remember
 	local gqTimes = {}
@@ -2576,6 +2663,68 @@ WHEN EDITING
 		-- an abandoned row can sit open for months; don't read a level off one
 		if ((os.time() - started) > SND_OPEN_START_MAX) then return nil end
 		return level
+	end
+
+	-- --- LOCAL PATCH (v3.4) - TAKE THE RUN'S TIME FROM SND'S FINISHED ROW -------
+	--
+	-- dull's own timer and SnD's stored end_time can differ by a second for the same run
+	-- (different instants, whole-second clocks), which showed up as a best of 2m 16s on one
+	-- report and 2m 17s on the next. Every later best/avg is read from SnD's rows, so the
+	-- run just finished has to be read from there too.
+	--
+	-- Finds the newest completed row of this type that ended within SNDW.SLACK seconds of
+	-- the completion line. By END time on purpose: it still matches when dull was reloaded
+	-- mid-run and its own start is wrong. Returns { start, dur } or nil - nil for no SnD, no
+	-- db, a locked db, no such row yet, or a duration over SND_OPEN_START_MAX.
+	function SnDFinishedRow(historyType, endedAt)
+		if (sqlite3 == nil) then return nil end
+
+		local probe = io.open(GetInfo(66) .. "/SnDdb.db", "r")
+		if (probe == nil) then return nil end
+		probe:close()
+
+		local row = nil
+		local ok = pcall(function()
+			local db = sqlite3.open(GetInfo(66) .. "/SnDdb.db")
+			if (db == nil) then return end
+			local sql = string.format(
+				"SELECT start_time, end_time FROM history WHERE type = %d AND status = %d" ..
+				" AND end_time IS NOT NULL AND end_time >= %d ORDER BY id DESC LIMIT 1",
+				historyType, SND_STATUS_DONE, endedAt - SNDW.SLACK)
+			for r in db:nrows(sql) do
+				local s, e = tonumber(r.start_time), tonumber(r.end_time)
+				if (s ~= nil and e ~= nil and e > s) then row = { start = s, dur = e - s } end
+			end
+			db:close_vm()
+		end)
+
+		if (not ok or row == nil) then return nil end
+		if (row.dur > SND_OPEN_START_MAX) then return nil end
+		return row
+	end
+
+	-- Adopts SnD's start and duration for a cp/quest that just finished. True when it did.
+	function SnDSettle(timer)
+		local ended = SNDW.ended[timer]
+		if (ended == nil) then return false end
+
+		local historyType = SND_TYPE_QUEST
+		if (timer == "cp") then historyType = SND_TYPE_CP end
+
+		local row = SnDFinishedRow(historyType, ended)
+		if (row == nil) then return false end
+
+		timers[timer].start = row.start
+		timers[timer].last = row.dur
+		SNDW.ended[timer] = nil
+		return true
+	end
+
+	-- True while a cp/quest report should still wait for SnD's row.
+	function SnDPending(timer)
+		if (SNDW.ended[timer] == nil) then return false end
+		if (SnDSettle(timer)) then return false end
+		return os.time() < (SNDW.deadline[timer] or 0)
 	end
 
 	-- --- LOCAL PATCH - THE LEVEL THE RUN WAS TAKEN AT --------------------------
@@ -2855,7 +3004,7 @@ WHEN EDITING
 		local now = os.time()
 
 		-- Normalize possible +-chained amounts (e.g. "100+50") into a single summed number.
-		wildcards.amount = tostring(SumChain(wildcards.amount))
+		wildcards.amount = tostring(SumChain((string.gsub(wildcards.amount, ",", ""))))
 		local amount = tonumber(wildcards.amount)
 
 		-- Headline XPR (normal rates.xpr / double rates.xprDbl) is a ROLLING average over the
