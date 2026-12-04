@@ -9,7 +9,7 @@
    language="Lua"
    purpose="All-around key manager: keyring window, walk-to key rooms, keyrecord, krk, warnkey"
    date_written="2026-06-18"
-   version="4.5"
+   version="4.6"
    save_state="y"
 >
 </plugin>
@@ -26,6 +26,8 @@ WHAT IT DOES
        the plugin defines krk itself (keyring replace key).
     4. warnkey: a local [Gather Keys] warning, repeated every 2 hours,
        while a watched key is close to melting.
+    5. The Mind's Eye: picks them up off the floor, keeps them in usebag
+       with the soonest to expire on top, and shows a tally on the 201 tab.
 
 COMMANDS (keycheck help prints the same, sorted)
   keycheck                open the window (201 tab at 201, Sub below)
@@ -33,11 +35,13 @@ COMMANDS (keycheck help prints the same, sorted)
   keyrecord [sub|201|stop]
   keyroom [<#> [<room>|clear]]   (# = 1-100 on 201, 101-200 on Sub)
   krk                     keyring replace key (no echo)
+  recordeye               re-count and re-order the Mind's Eyes in usebag
   warnkey [<#>|off]       watch a key (toggle) / stop all / list
 
 DATA FILE: GetInfo(66) .. "Keycheck_data.lua" (the MUSHclient folder)
   return { keys = { ["201"] = {...}, ["Sub"] = {...} },
-           warn = { melt_at } }
+           warn = { melt_at },
+             eyes = { { id, expire_at }, ... } }
   Each key: name, from, area, room (mapper uid or nil), rough (room is
   only the area entrance, shown with *), cmd (pickup command, default
   krk; e.g. orbs use "keyr replace orb", Grax "keyr replace grax",
@@ -109,10 +113,24 @@ WARNKEY
   window (v3.6). Each read refreshes melt_at, so replacing the key ends
   it. Nothing watched = melt_at nil = no reminders.
 
+THE MIND'S EYE (v4.6)
+  Floor line -> "get minds". "You get The Mind's Eye." (no "from") or
+  recordeye starts a run (eye_job): "get minds usebag" one at a time until
+  "You do not see that in ..."; invdata counts the Eyes now loose; "id
+  minds", "id 2.minds" ... each followed by "echo {kceye <gen>}", which
+  marks the end of that identify (EyeLine collects the box lines, so a
+  wrapped Notes line still reads). Expiry = now + the "(1 day and
+  23:02:41)" countdown, not the date. Then "put <object id> usebag",
+  latest expiry first, so "get minds usebag" returns the soonest (by id
+  because N.minds numbers shift as items go back in). "You give The
+  Mind's Eye to <anyone>." drops the soonest from the tally. Expired ones
+  drop off by themselves. A run with no reply for EYE_WAIT secs aborts.
+
 DEBUG
   local debug = true prints each keyring name and keyrecord's counts.
 
 HISTORY
+  v4.6 (2026-12-03): The Mind's Eye pickup, recordeye, 201 tab tally.
   v1.x KeyWarning: Crynn 24h spouse warning + missing-key list.
   v1.9-2.7 (2026-11-25): window, keyroom, tabs, keyrecord, own krk, Key
   Added, [remove]/[delete], warnkey, renamed Keycheck (same plugin id).
@@ -319,6 +337,40 @@ HISTORY
     match="^You buy (.+?) from (.+?) for .+\.$"
     regexp="y" keep_evaluating="y" script="KR_Loot" sequence="50">
   </trigger>
+
+  <!-- The Mind's Eye: floor pickup, giving one away (always on) -->
+  <trigger enabled="y" name="EyeFloor"
+    match="^\s*((?:\([^)]*\)\s*)*)A glowing green gem is here, radiating energy and causing the fabric of magic to fluctuate\.$"
+    regexp="y" keep_evaluating="y" script="KE_Floor" sequence="40">
+  </trigger>
+  <trigger enabled="y" name="EyePicked"
+    match="^You get The Mind's Eye\.$"
+    regexp="y" keep_evaluating="y" script="KE_Picked" sequence="40">
+  </trigger>
+  <trigger enabled="y" name="EyeGiven"
+    match="^You give The Mind's Eye to (.+)\.$"
+    regexp="y" keep_evaluating="y" script="KE_Given" sequence="40">
+  </trigger>
+
+  <!-- emptying usebag: only on during that step of a run -->
+  <trigger enabled="n" group="EyePull" name="EyePulled"
+    match="^You get The Mind's Eye from .+\.$"
+    regexp="y" keep_evaluating="y" script="KE_Pulled" sequence="40">
+  </trigger>
+  <trigger enabled="n" group="EyePull" name="EyeBagEmpty"
+    match="^You do not see that in .+\.$"
+    regexp="y" keep_evaluating="y" script="KE_BagEmpty" sequence="40">
+  </trigger>
+
+  <!-- identify box lines and our end marker: only on while identifying -->
+  <trigger enabled="n" group="EyeId" name="EyeLine"
+    match="^\|.*\|\s*$"
+    regexp="y" keep_evaluating="y" script="KE_IdLine" sequence="40">
+  </trigger>
+  <trigger enabled="n" group="EyeId" name="EyeIdEnd"
+    match="^\{kceye (\d+)\}$"
+    regexp="y" omit_from_output="y" script="KE_IdEnd" sequence="40">
+  </trigger>
 </triggers>
 
 <timers>
@@ -374,6 +426,15 @@ HISTORY
   </alias>
   <alias
     enabled="y"
+    match="^recordeye\s*$"
+    regexp="y"
+    name="RecordEye"
+    script="KE_RecordCmd"
+    sequence="100"
+  >
+  </alias>
+  <alias
+    enabled="y"
     match="^krk(?:\s+(\d+))?\s*$"
     regexp="y"
     name="Krk"
@@ -418,7 +479,7 @@ HISTORY
 require "gmcphelper"
 
 -- Keep in step with version= above; shown on load so a reload is visible.
-local VERSION = "4.5"
+local VERSION = "4.6"
 
 -- Standard colour theme
 local CLR_TAG  = "#875FFF"   -- x099 brackets
@@ -493,6 +554,9 @@ local DEFAULT_KEYS = {
     { name = "a thin dragonscale key", from = "Bagger, the entrance guard", area = "Ascent", room = 43150 },
   },
 }
+
+-- The Mind's Eyes you hold: { id = object id, expire_at = os.time() or nil }
+local eyes = {}
 
 local TABS = { "201", "Sub" }
 local keys = { ["201"] = {}, ["Sub"] = {} }
@@ -573,8 +637,14 @@ local function SaveData()
     end
     out[#out + 1] = "    },\n"
   end
-  out[#out + 1] = string.format("  },\n  warn = { melt_at = %s },\n}\n",
+  out[#out + 1] = string.format("  },\n  warn = { melt_at = %s },\n",
     warn_melt_at and string.format("%d", warn_melt_at) or "nil")
+  out[#out + 1] = "  eyes = {\n"
+  for _, e in ipairs(eyes) do
+    out[#out + 1] = string.format("    { id = %.0f, expire_at = %s },\n",
+      e.id, e.expire_at and string.format("%.0f", e.expire_at) or "nil")
+  end
+  out[#out + 1] = "  },\n}\n"
   local text = table.concat(out)
   local tmp = DATA_FILE .. ".tmp"
   local f = io.open(tmp, "wb")
@@ -623,7 +693,13 @@ local function ParseData(text)
       if not any and crynn then crynn.warn = true end
     end
   end
-  return nk, melt
+  local ne = {}
+  for _, e in ipairs(type(t.eyes) == "table" and t.eyes or {}) do
+    if type(e) == "table" and tonumber(e.id) then
+      ne[#ne + 1] = { id = tonumber(e.id), expire_at = tonumber(e.expire_at) }
+    end
+  end
+  return nk, melt, ne
 end
 
 -- Load the data file. No file (first run) -> start from DEFAULT_KEYS and
@@ -637,17 +713,18 @@ local function LoadData()
     for _, tab in ipairs(TABS) do
       for _, k in ipairs(DEFAULT_KEYS[tab]) do keys[tab][#keys[tab] + 1] = CopyKey(k) end
     end
-    warn_melt_at, data_ok = nil, true
+    warn_melt_at, data_ok, eyes = nil, true, {}
     SaveData()
     return true
   end
-  local nk, melt = ParseData(text)
+  local nk, melt, ne = ParseData(text)
   if not nk then
     data_ok, disk_text = false, text
     KeyNote("Could not read " .. DATA_FILE .. "; nothing will be saved until it is fixed.", CLR_WARN)
     return false
   end
   keys, warn_melt_at, data_ok, disk_text = nk, melt, true, text
+  eyes = ne
   return true
 end
 
@@ -806,6 +883,47 @@ end
 local function pad(s, n)
   if #s >= n then return s:sub(1, n) end
   return s .. string.rep(" ", n - #s)
+end
+
+-- ---------------- The Mind's Eye tally ----------------
+-- "(1 day and 23:02:41)", the way identify writes it.
+local function EyeCountdown(secs)
+  secs = math.max(0, math.floor(secs))
+  local d = math.floor(secs / 86400)
+  local clock = string.format("%02d:%02d:%02d", math.floor((secs % 86400) / 3600),
+                              math.floor((secs % 3600) / 60), secs % 60)
+  if d > 0 then return string.format("(%d day%s and %s)", d, d == 1 and "" or "s", clock) end
+  return "(" .. clock .. ")"
+end
+
+-- Drop Eyes whose time has run out; returns the index of the next to expire
+-- (nil when none has a known time).
+local function NextEye()
+  local now, best = os.time(), nil
+  for i = #eyes, 1, -1 do
+    if eyes[i].expire_at and eyes[i].expire_at <= now then table.remove(eyes, i) end
+  end
+  for i, e in ipairs(eyes) do
+    if e.expire_at and (not best or e.expire_at < eyes[best].expire_at) then best = i end
+  end
+  return best
+end
+
+-- "The Mind's Eye x 3 Expires (1 day and 23:02:41)" as window segments.
+local function EyeSegs()
+  local i = NextEye()
+  local segs = {
+    { text = " The Mind's Eye", colour = CLR_NAME },
+    { text = " x ", colour = CLR_MSG },
+    { text = tostring(#eyes), colour = #eyes > 0 and CLR_HI or CLR_MISS },
+  }
+  if i then
+    local left = eyes[i].expire_at - os.time()
+    segs[#segs + 1] = { text = " Expires ", colour = CLR_MSG }
+    segs[#segs + 1] = { text = EyeCountdown(left),
+                        colour = left < MELT_HOURS * 3600 and CLR_MELT or CLR_HI }
+  end
+  return segs
 end
 
 -- Match the captured keyring against one tab. Returns rows + shortfall.
@@ -967,6 +1085,10 @@ local function ShowKeyWindow(keep_scroll)
   end
   if not ensureWin() then
     ShowKeyNotes(rows)
+    if cur_tab == "201" then
+      for _, seg in ipairs(EyeSegs()) do ColourTell(seg.colour, "black", seg.text) end
+      Note("")
+    end
     return
   end
   gWin:clear(false)
@@ -975,7 +1097,15 @@ local function ShowKeyWindow(keep_scroll)
   gWin:add_text(s, false, l)
   gWin:add_text(winLine { { text = " " } }, false, {})
 
+  local function eyeLine()
+    if cur_tab ~= "201" then return end
+    gWin:add_text(winLine { { text = " " } }, false, {})
+    local es, el = winLine(EyeSegs())
+    gWin:add_text(es, false, el)
+  end
+
   if #rows == 0 then
+    eyeLine()
     gWin:add_text(winLine { { text = " No keys on the " .. cur_tab .. " tab yet.", colour = CLR_MSG } }, false, {})
     gWin:add_text(winLine {
       { text = " Stand where a key comes from, type ", colour = CLR_TAG },
@@ -1022,6 +1152,7 @@ local function ShowKeyWindow(keep_scroll)
       end
     end
     section("Missing", false)
+    eyeLine()                    -- just above "On your keyring"
     section("On your keyring", true)
   end
 
@@ -1312,6 +1443,8 @@ local HELP = {
                                  "instead (marked *). Gives up after 10 minutes." },
   { "keyrecord sub / 201",       "Same, but into that tab whatever your level." },
   { "keyrecord stop",            "Stop watching." },
+  { "recordeye",                 "Take the Mind's Eyes out of usebag, identify each, and put them back",
+                                 "so \"get minds usebag\" gives the one expiring first." },
   { "keyroom",                   "List every key with its number and walk-to room. Numbers stay the",
                                  "same at any level: 201 keys are 1-100, Sub keys 101-200." },
   { "keyroom <#>",               "Set key <#>'s room to the room you are standing in." },
@@ -1374,6 +1507,8 @@ function KeyCheckHelp(name, line, wildcards)
   Note("")
   ColourNote(CLR_NAME, "black", "  On its own")
   local auto = {
+    "A Mind's Eye on the floor is picked up and runs recordeye. Giving one away",
+    "takes the soonest to expire off the tally shown on the 201 tab.",
     "Getting any key on your list runs its pickup command (krk unless the list",
     "says otherwise), so keys go straight onto your keyring, and the keyring's",
     "reply shows as a green Key Added.",
@@ -1583,6 +1718,208 @@ local function StartKeyringCapture(mode)
   -- KeyringLine stays disabled until a start tag fires
   EnableTrigger("KeyringLine", false)
   SendNoEcho("keyring data")
+end
+
+-- ---------------- The Mind's Eye runs ----------------
+-- One run: empty usebag, count the loose Eyes, identify each, put them back
+-- latest expiry first. See THE MIND'S EYE in the notes at the top.
+local EYE_NAME  = "the mind's eye"
+local EYE_BAG   = "usebag"
+local EYE_WAIT  = 15       -- seconds without a reply before a run gives up
+local EYE_MAX   = 100      -- never pull more than this in one run
+
+local eye_job = nil        -- { stage, gen, pulled, total, idx, found, lines, again }
+local eye_gen = 0
+
+local function EyeStop()
+  eye_job = nil
+  EnableTriggerGroup("EyePull", false)
+  EnableTriggerGroup("EyeId", false)
+end
+
+-- (Re)start the no-reply timer for the current step.
+local function EyeArm()
+  eye_gen = eye_gen + 1
+  eye_job.gen = eye_gen
+  DoAfterSpecial(EYE_WAIT, "KE_Watchdog(" .. eye_gen .. ")", sendto.script)
+end
+
+function KE_Watchdog(gen)
+  if eye_job and eye_job.gen == tonumber(gen) then
+    local stage = eye_job.stage
+    EyeStop()
+    KeyNote("Mind's Eye run gave up (no reply while " ..
+            (stage == "pull" and ("emptying " .. EYE_BAG) or stage == "inv" and "reading inventory" or "identifying") ..
+            "). Any Eyes taken out are still in your inventory; type recordeye to try again.", CLR_WARN)
+  end
+end
+
+local function EyeStart()
+  eye_job = { stage = "pull", pulled = 0 }
+  EnableTriggerGroup("EyePull", true)
+  EyeArm()
+  Execute("get minds " .. EYE_BAG)
+end
+
+function KE_RecordCmd(name, line, wildcards)
+  if eye_job then
+    KeyNote("A Mind's Eye run is already going.", CLR_WARN)
+    return
+  end
+  KeyNote("Recording your Mind's Eyes...")
+  EyeStart()
+end
+
+-- The gem on the floor (a "( 2)" in front = two of them).
+function KE_Floor(name, line, wildcards)
+  local count = tonumber((wildcards[1] or ""):match("%(%s*(%d+)%s*%)")) or 1
+  for _ = 1, math.min(count, 10) do Execute("get minds") end
+end
+
+-- "You get The Mind's Eye." -- off the floor.
+function KE_Picked(name, line, wildcards)
+  if not eye_job then
+    EyeStart()
+  elseif eye_job.stage ~= "pull" then
+    eye_job.again = true       -- too late to be counted: run once more after
+  end
+end
+
+function KE_Pulled(name, line, wildcards)
+  if not eye_job or eye_job.stage ~= "pull" then return end
+  eye_job.pulled = eye_job.pulled + 1
+  KeyNote("Mind's Eyes taken out of " .. EYE_BAG .. ": " .. eye_job.pulled)
+  if eye_job.pulled >= EYE_MAX then
+    KE_BagEmpty()
+    return
+  end
+  EyeArm()
+  Execute("get minds " .. EYE_BAG)
+end
+
+function KE_BagEmpty(name, line, wildcards)
+  if not eye_job or eye_job.stage ~= "pull" then return end
+  eye_job.stage = "inv"
+  EnableTriggerGroup("EyePull", false)
+  EyeArm()
+  RequestInv("eye")
+end
+
+-- Write the tally and put the Eyes back, latest expiry first, so the last
+-- one in (the soonest to expire) is the first "get minds usebag" returns.
+local function EyeFinish()
+  local found, total, again = eye_job.found or {}, eye_job.total or 0, eye_job.again
+  EyeStop()
+  table.sort(found, function(a, b)
+    local x, y = a.expire_at or math.huge, b.expire_at or math.huge
+    if x ~= y then return x > y end
+    return a.id < b.id
+  end)
+  for _, e in ipairs(found) do Execute(string.format("put %.0f %s", e.id, EYE_BAG)) end
+  Sync()
+  eyes = found
+  Save()
+  local i = NextEye()
+  KeyNote("The Mind's Eye x " .. #eyes ..
+          (i and (" Expires " .. EyeCountdown(eyes[i].expire_at - os.time())) or ""), CLR_HI)
+  if #found < total then
+    KeyNote("Only identified " .. #found .. " of " .. total ..
+            "; any others are still in your inventory. Type recordeye to try again.", CLR_WARN)
+  end
+  RedrawIfOpen()
+  if again then EyeStart() end
+end
+
+local function EyeIdentifyNext()
+  eye_job.idx = eye_job.idx + 1
+  eye_job.lines = {}
+  EyeArm()
+  Execute("id " .. (eye_job.idx == 1 and "minds" or (eye_job.idx .. ".minds")))
+  SendNoEcho("echo {kceye " .. eye_job.gen .. "}")
+end
+
+-- invdata is back: how many Eyes are loose now?
+local function EyeInventory(lines)
+  if not eye_job or eye_job.stage ~= "inv" then return end
+  local total = 0
+  for _, entry in ipairs(lines) do
+    local f = SplitFields(entry)
+    if f[3] and CleanName(f[3]) == EYE_NAME then total = total + 1 end
+  end
+  eye_job.total, eye_job.found, eye_job.idx = total, {}, 0
+  KeyNote("You have " .. total .. " Mind's Eye(s).", total > 0 and CLR_HI or CLR_MSG)
+  if total == 0 then
+    EyeFinish()
+    return
+  end
+  eye_job.stage = "id"
+  EnableTriggerGroup("EyeId", true)
+  EyeIdentifyNext()
+end
+
+function KE_IdLine(name, line, wildcards)
+  if eye_job and eye_job.stage == "id" then table.insert(eye_job.lines, line) end
+end
+
+-- "1 day and 23:02:41" / "23:02:41" -> seconds, nil if unreadable.
+local function CountdownSecs(s)
+  local d = tonumber(s:match("(%d+)%s*day")) or 0
+  local h, m, sec = s:match("(%d+):(%d%d):(%d%d)")
+  if not h then
+    m, sec = s:match("(%d+):(%d%d)")
+    h = 0
+  end
+  if not m then return d > 0 and d * 86400 or nil end
+  return d * 86400 + tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(sec)
+end
+
+-- One identify box -> item name, object id, seconds until it expires.
+local function ReadIdentify(lines)
+  local item, id, notes, field = nil, nil, "", nil
+  for _, l in ipairs(lines) do
+    local label, value = l:match("^|%s*([^:|]-)%s*:%s*(.-)%s*|%s*$")
+    if label then
+      if label ~= "" then field = label end
+      if label == "Name" then item = value
+      elseif label == "Id" then id = tonumber(value)
+      elseif field == "Notes" then notes = notes .. " " .. value end
+    else
+      field = nil
+    end
+  end
+  local left = notes:match("Expires on[^(]*%(([^)]*)%)")
+  return item, id, left and CountdownSecs(left)
+end
+
+-- The {kceye n} marker: that identify is complete.
+function KE_IdEnd(name, line, wildcards)
+  if not eye_job or eye_job.stage ~= "id" or eye_job.gen ~= tonumber(wildcards[1]) then return end
+  local item, id, secs = ReadIdentify(eye_job.lines)
+  local found = eye_job.found
+  local dup = false
+  for _, e in ipairs(found) do if e.id == id then dup = true end end
+  if item and id and not dup and CleanName(item) == EYE_NAME then
+    found[#found + 1] = { id = id, expire_at = secs and (os.time() + secs) or nil }
+    if not secs then KeyNote("Could not read the expiry on Mind's Eye " .. string.format("%.0f", id) .. ".", CLR_WARN) end
+  end
+  -- a few spare numbers in case something else answers to "minds"
+  if #found >= eye_job.total or not item or eye_job.idx >= eye_job.total + 5 then
+    EyeFinish()
+  else
+    EyeIdentifyNext()
+  end
+end
+
+-- "You give The Mind's Eye to <anyone>.": the soonest to expire is gone.
+function KE_Given(name, line, wildcards)
+  Sync()
+  local i = NextEye() or (#eyes > 0 and 1)
+  if i then table.remove(eyes, i) end
+  Save()
+  local n = NextEye()
+  KeyNote("The Mind's Eye x " .. #eyes ..
+          (n and (" Expires " .. EyeCountdown(eyes[n].expire_at - os.time())) or ""), CLR_HI)
+  RedrawIfOpen()
 end
 
 -- ---------------- tying a key to its own copy ----------------
@@ -1845,7 +2182,7 @@ function KR_Loot(name, line, wildcards)
   if cmd then
     for _ = 1, math.min(count, 5) do Execute(cmd) end
   end
-  if not rec then return end
+  if not rec or (eye_job and CleanName(item) == EYE_NAME) then return end
   from = (from or ""):gsub("^%s+", ""):gsub("%s+$", "")
   from = from:gsub("^the .-corpse of ", ""):gsub("^corpse of ", "")
   if name == "KR_Steal" then from = from .. " (steal)" end
@@ -2218,6 +2555,8 @@ function InvEnd(name, line, wildcards)
   end
   if purpose == "record" then
     record_inv = inv_lines
+  elseif purpose == "eye" then
+    EyeInventory(inv_lines)
   end
 end
 
