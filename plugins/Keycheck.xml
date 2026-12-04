@@ -9,7 +9,7 @@
    language="Lua"
    purpose="All-around key manager: keyring window, walk-to key rooms, keyrecord, krk, warnkey"
    date_written="2026-06-18"
-   version="4.6"
+   version="4.7"
    save_state="y"
 >
 </plugin>
@@ -130,6 +130,8 @@ DEBUG
   local debug = true prints each keyring name and keyrecord's counts.
 
 HISTORY
+  v4.7 (2026-12-03): Mind's Eye commands sent without echo; the identify
+  boxes (and blank lines) are gagged while a run is identifying.
   v4.6 (2026-12-03): The Mind's Eye pickup, recordeye, 201 tab tally.
   v1.x KeyWarning: Crynn 24h spouse warning + missing-key list.
   v1.9-2.7 (2026-11-25): window, keyroom, tabs, keyrecord, own krk, Key
@@ -365,7 +367,15 @@ HISTORY
   <!-- identify box lines and our end marker: only on while identifying -->
   <trigger enabled="n" group="EyeId" name="EyeLine"
     match="^\|.*\|\s*$"
-    regexp="y" keep_evaluating="y" script="KE_IdLine" sequence="40">
+    regexp="y" keep_evaluating="y" omit_from_output="y" script="KE_IdLine" sequence="40">
+  </trigger>
+  <trigger enabled="n" group="EyeId" name="EyeBorder"
+    match="^\+[-+]+\+\s*$"
+    regexp="y" keep_evaluating="y" omit_from_output="y" sequence="40">
+  </trigger>
+  <trigger enabled="n" group="EyeId" name="EyeBlank"
+    match="^\s*$"
+    regexp="y" keep_evaluating="y" omit_from_output="y" sequence="40">
   </trigger>
   <trigger enabled="n" group="EyeId" name="EyeIdEnd"
     match="^\{kceye (\d+)\}$"
@@ -479,7 +489,7 @@ HISTORY
 require "gmcphelper"
 
 -- Keep in step with version= above; shown on load so a reload is visible.
-local VERSION = "4.6"
+local VERSION = "4.7"
 
 -- Standard colour theme
 local CLR_TAG  = "#875FFF"   -- x099 brackets
@@ -1758,7 +1768,7 @@ local function EyeStart()
   eye_job = { stage = "pull", pulled = 0 }
   EnableTriggerGroup("EyePull", true)
   EyeArm()
-  Execute("get minds " .. EYE_BAG)
+  SendNoEcho("get minds " .. EYE_BAG)
 end
 
 function KE_RecordCmd(name, line, wildcards)
@@ -1773,7 +1783,7 @@ end
 -- The gem on the floor (a "( 2)" in front = two of them).
 function KE_Floor(name, line, wildcards)
   local count = tonumber((wildcards[1] or ""):match("%(%s*(%d+)%s*%)")) or 1
-  for _ = 1, math.min(count, 10) do Execute("get minds") end
+  for _ = 1, math.min(count, 10) do SendNoEcho("get minds") end
 end
 
 -- "You get The Mind's Eye." -- off the floor.
@@ -1794,7 +1804,7 @@ function KE_Pulled(name, line, wildcards)
     return
   end
   EyeArm()
-  Execute("get minds " .. EYE_BAG)
+  SendNoEcho("get minds " .. EYE_BAG)
 end
 
 function KE_BagEmpty(name, line, wildcards)
@@ -1815,7 +1825,7 @@ local function EyeFinish()
     if x ~= y then return x > y end
     return a.id < b.id
   end)
-  for _, e in ipairs(found) do Execute(string.format("put %.0f %s", e.id, EYE_BAG)) end
+  for _, e in ipairs(found) do SendNoEcho(string.format("put %.0f %s", e.id, EYE_BAG)) end
   Sync()
   eyes = found
   Save()
@@ -1834,7 +1844,7 @@ local function EyeIdentifyNext()
   eye_job.idx = eye_job.idx + 1
   eye_job.lines = {}
   EyeArm()
-  Execute("id " .. (eye_job.idx == 1 and "minds" or (eye_job.idx .. ".minds")))
+  SendNoEcho("id " .. (eye_job.idx == 1 and "minds" or (eye_job.idx .. ".minds")))
   SendNoEcho("echo {kceye " .. eye_job.gen .. "}")
 end
 
