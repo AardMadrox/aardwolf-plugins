@@ -14,7 +14,7 @@
    purpose="Aardwolf Character Development Tracking (Rewrite of SharpTracker)"
    save_state="y"   
    requires="4.70"
-   version="3.4"
+   version="3.6"
    >
 <description trim="n">
 		<![CDATA[
@@ -43,7 +43,7 @@ THIRD PARTY PLUGIN WITH LOCAL PATCHES. This is Nokfah's DullTracker (a
   single digit: 2.8, 2.9, then 3.0 - never 2.10, which reads as 2.1).
   The exception is a comment-only change: leave the version alone then,
   so mpm offers nobody a pointless reinstall that resets their saved
-  state. The version history is 2.1, 2.5, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2, 3.3, 3.4 - all local.
+  state. The version history is 2.1, 2.5, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6 - all local.
 
 WHAT IT DOES
   Aardwolf character development tracking: campaigns, quests, global
@@ -257,6 +257,22 @@ THE LOCAL PATCHES, in the order they appear
      sit above EndTimer. Expect patch 2 to start doing something for the
      first time: it still only ever moves a start earlier, within the 6h
      bound.
+
+  9. CELEBRATION BONUS QP (v3.5, 2026-12-05).
+     "The gods reward you 27 bonus quest points to celebrate 30 years of
+     Aardwolf!" does not start "You receive", so qp_bonus missed it. The
+     pattern now takes both openings. The amount is also shown on the
+     quest, cp and gq report lines as "+ Nbonus". EndTimer clears the
+     pending figure when a run completes, so a bonus seen earlier from
+     something else is not pinned on this report.
+
+  10. CELEBRATION DOUBLE (v3.5). It has no start message, so the first
+     "bonus experience points to celebrate" line switches double mode on.
+     It ends on the usual expired line, or after 15 minutes with no such line.
+
+  11. v3.6: bonus qp (qp_q_bonus, was qp_bonus) is pooled into quest qp, so the
+     info bar has no separate "bonus" entry. OnPluginInstall moves figures
+     saved under the old name into quest qp.
 
 THE XPR FIGURES, which are easy to get wrong
   XPR is SECONDS PER 1000 EXP, so LOWER is faster.
@@ -564,6 +580,14 @@ WHEN EDITING
 		match="^INFO: Double experience is running in honor of .* reaching superhero. - ([0-9]+) minutes left\.|INFO: Double experience is running courtesy of Aardwolf supporters - see 'help donate'. - ([0-9]+) minutes left|INFO: Double experience is running courtesy of .* daily blessing. - ([0-9]+) minutes left\.$"
 		enabled="y" regexp="y" keep_evaluating="y"
 		script="DoubleStart"
+	>
+	</trigger>
+	
+	<!-- LOCAL PATCH (v3.5): the celebration double has no start message -->
+	<trigger name="double_special"
+		match="^You receive [0-9,]+ bonus experience points? to celebrate .+$"
+		enabled="y" regexp="y" keep_evaluating="y" sequence="40"
+		script="SpecialDouble"
 	>
 	</trigger>
 	
@@ -904,7 +928,7 @@ WHEN EDITING
 	-- client package uses both 18 and 19 - and because after `dull reload` the banner is the
 	-- only way to tell which build actually loaded. KEEP IT IN STEP WITH version= at the
 	-- top of this file.
-	local VERSION = "3.4"
+	local VERSION = "3.6"
 	
 	local defaultSettings = {
 		channel = "default",
@@ -949,6 +973,7 @@ WHEN EDITING
 	local resists = {}
 	
 	-- double variables
+	local SPECIAL = { last = nil, IDLE = 15 * 60 }
 	local doubleRunning = false
 	local doubleData = {}
 
@@ -1103,6 +1128,10 @@ WHEN EDITING
 				local dailyString = ""				
 				if (tonumber(daily) > 0) then dailyString = dispBLbl(" + ") .. dispVal(daily) .. dispLbl("daily") end				
 				
+				-- LOCAL PATCH (v3.5): celebration / bonus qp
+				local qpb = GetLastIncrease("qp_q_bonus")
+				if (tonumber(qpb) > 0) then dailyString = dailyString .. dispBLbl(" + ") .. dispVal(qpb) .. dispLbl("bonus") end
+				
 				local reportString = dispLbl("[")..dispBLbl(timer)..dispLbl(" #")..dispVal(count)..dispLbl("|")..
 					dispVal(qp)..dispLbl("qp")..
 					dailyString..trString..prString..tpString..
@@ -1194,7 +1223,11 @@ WHEN EDITING
 				local dbString = ""
 				if (tonumber(db) > 0) then dbString = dispBLbl(" + ") .. dispVal(db) .. dispLbl("db") end
 				
-				local total = regular + lucky + db
+				-- LOCAL PATCH (v3.5): celebration / bonus qp
+				local qpb = GetLastIncrease("qp_q_bonus")
+				if (tonumber(qpb) > 0) then dbString = dbString .. dispBLbl(" + ") .. dispVal(qpb) .. dispLbl("bonus") end
+				
+				local total = regular + lucky + db + qpb
 				local totalString = ""
 				if (total > regular) then totalString = dispBLbl(" = ") .. dispVal(total) .. dispLbl("total") end	
 								
@@ -1242,8 +1275,13 @@ WHEN EDITING
 				local tpString = ""
 				if (tonumber(tp) > 0) then tpString =  " " .. dispVal(tp) .. dispLbl("tp") end
 				
+				-- LOCAL PATCH (v3.5): celebration / bonus qp
+				local qpbString = ""
+				local qpb = GetLastIncrease("qp_q_bonus")
+				if (tonumber(qpb) > 0) then qpbString = dispBLbl(" + ") .. dispVal(qpb) .. dispLbl("bonus") end
+				
 				local reportString =  dispLbl("[")..dispBLbl(timer)..dispLbl(" #")..dispVal(count)..dispLbl("|")..
-					dispVal(qp)..dispLbl("qp")..
+					dispVal(qp)..dispLbl("qp")..qpbString..
 					trString..prString..tpString..
 					" "..dispVal(gold)..dispLbl("g")..
 					dispLbl("] ")..timeTaken..GQTimeStats(timers["gq"].last)
@@ -1432,7 +1470,7 @@ WHEN EDITING
 		-- LOCAL PATCH (v3.3): ANY "You receive N bonus quest points ..." line (double qp,
 		-- celebrations) except the daily blessing one, which qp_q_db above already takes.
 		-- Lands in the QP totals as "bonus"; it is not folded into the per-quest report line.
-		{ func = "IncrementField", attributes = { field = "qp_bonus" }, match = "^You receive (?<amount>[0-9,]+) bonus quest points?(?! from your daily blessing)\\b" },			
+		{ func = "IncrementField", attributes = { field = "qp_q_bonus" }, match = "^(?:You receive|The gods reward you(?: with)?) (?<amount>[0-9,]+) bonus quest points?(?! from your daily blessing)\\b" },			
 		
 		-- tp		
 		{ func = "IncrementField", attributes = { field = "tp_cp" }, group="cp_capture", enabled="n", match = "^\\s*Reward of (?<amount>[0-9]+) trivia points? added\\.$" },		
@@ -1882,7 +1920,19 @@ WHEN EDITING
 		end
 	end
 
+	-- LOCAL PATCH (v3.6): move saved qp.bonus into qp.q.bonus
+	function PoolBonusQP(data)
+		if (type(data) ~= "table" or type(data.qp) ~= "table" or data.qp.bonus == nil) then return false end
+		if (type(data.qp.q) ~= "table") then data.qp.q = {} end
+		data.qp.q.bonus = (tonumber(data.qp.q.bonus) or 0) + SumField(data.qp.bonus)
+		data.qp.bonus = nil
+		return true
+	end
+
 	function OnPluginInstall()
+		if (PoolBonusQP(sessionData)) then SetVariable("dt_sessionData", serialize.save_simple(sessionData)) end
+		if (PoolBonusQP(totalData)) then SaveTotal() end
+		if (PoolBonusQP(prevSessionData)) then SetVariable("dt_prevSessionData", serialize.save_simple(prevSessionData)) end
 		ColourTell(CLR_TAG, "", "[")
 		ColourTell(CLR_NAME, "", "DullTracker")
 		ColourTell(CLR_TAG, "", "] ")
@@ -2226,6 +2276,8 @@ WHEN EDITING
 		if (inDescription) then return end
 
 		doubleRunning = true
+		SPECIAL.last = nil		-- an announced double takes over from a detected one
+		DeleteTimer("dt_special_dbl")
 		local dblMins = 0
 		for i = 1, 4, 1 do
 			if (wildcards[i] ~= nil and wildcards[i] ~= "") then								
@@ -2247,6 +2299,51 @@ WHEN EDITING
 
 	function DoubleEnd()
 		doubleRunning = false
+		SPECIAL.last = nil
+		DeleteTimer("dt_special_dbl")
+	end
+
+	-- LOCAL PATCH (v3.5): the first celebration exp line starts double mode, and
+	-- SPECIAL.IDLE seconds without another one ends it.
+	function SpecialDouble(name, line, wildcards)
+		if (inDescription) then return end
+		if (doubleRunning and SPECIAL.last == nil) then return end	-- announced double running
+
+		if (not doubleRunning) then
+			doubleRunning = true
+			doubleData = {}
+			timers["dbl"].start = os.time()
+			rates.xprDbl.last = os.time()
+			rates.xprDbl.total = 0
+			rates.xprDbl.seconds = 0
+			rates.xprDbl.rate = 0
+			rates.xprDbl.killXp = 0
+			rates.xprDbl.killDt = nil
+			rates.xprDbl.window = {}
+			AddTimer("dt_special_dbl", 0, 0, 30, "", timer_flag.Enabled + timer_flag.Replace, "SpecialDoubleCheck")
+			if (settings.report == "y") then
+				Report(dispBLbl("EXP: ") .. dispVal("DOUBLE EXP") .. dispLbl(" (celebration) detected"))
+			end
+		end
+		SPECIAL.last = os.time()
+	end
+
+	function SpecialDoubleCheck()
+		if (SPECIAL.last == nil or os.time() - SPECIAL.last < SPECIAL.IDLE) then return end
+
+		-- the run ends at the last bonus line, not after the idle wait
+		local duration = SPECIAL.last - timers["dbl"].start
+		DoubleEnd()
+		if (duration < 60) then
+			doubleData = {}
+		else
+			timers["dbl"].last = duration
+			AddToField(totalData, split("count_dbl"), 1)
+			SaveTotal()
+			AddToField(sessionData, split("count_dbl"), 1)
+			ReportTimer("dbl")
+		end
+		ReportSessionInfo()
 	end
 
 	----------------------------
@@ -2430,6 +2527,12 @@ WHEN EDITING
 			if (IsTimer("report_timers") == error_code.eOK) then
 				ResetTimer("report_timers")
 			end
+		end
+		
+		-- LOCAL PATCH (v3.5): the bonus qp line follows the completion line, so drop anything
+		-- left over from before it
+		if (timer == "cp" or timer == "quest" or timer == "gq") then
+			lastIncrease["qp_q_bonus"] = 0
 		end
 		
 		-- LOCAL PATCH: prefer SnD's record of when this actually started, so a reload
