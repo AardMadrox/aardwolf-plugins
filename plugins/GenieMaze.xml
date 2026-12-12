@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="iso-8859-1"?>
+<!DOCTYPE muclient>
+<!-- Saved on Thursday, December 29, 2016, 11:46 PM -->
+<!-- MuClient version 0.00 -->
+<muclient>
+<plugin
+   name="GenieMaze"
+   author="Eric"
+   id="0e47ad0db65663674f9d3d13"
+   language="Lua"
+   purpose="Does the hunting to find the directions for the Genie Maze"
+   date_written="2017-08-03 00:00:00"
+   save_state="y"
+   requires="0.00"
+   version="1.0"
+   >
+
+</plugin>
+
+<aliases>
+  <alias
+    match="^(llook|sandhunt)$"
+    script="aliasLoopLook" name="aliasLoopLook" keep_evaluating="y" enabled="y" regexp="y" send_to="12" sequence="100">
+  </alias>
+  <alias
+    match="^sandreset$"
+    script="aliasSandReset" name="aliasSandReset" enabled="y" regexp="y" send_to="12" sequence="100">
+  </alias>
+</aliases>
+
+<triggers>
+  <trigger
+    match="^(\s+)?\-\s+\w+\,\s+Sat\sApr\s+\d+\s+\d+:\d+:(?<seconds>\d+)\s+\d+\.$"
+    name="findGenieLoop" enabled="n" group="GenieLoops" script="findGenieLoop" omit_from_output="y" regexp="y" sequence="100"
+  > </trigger>
+  <trigger
+    match="NOGRAF HERE!"
+    name="GenieGrafGagNoGraf" enabled="n" group="GenieLoops" omit_from_output="y" regexp="n" sequence="100"
+  > </trigger>
+  <trigger
+    match="test"
+    name="GenieGrafGagTest" enabled="n" group="GenieLoops" omit_from_output="y" regexp="n" sequence="100"
+  > </trigger>
+</triggers>
+
+<!--  Get our standard constants -->
+
+<include name="constants.lua"/>
+
+<!--  Script  -->
+<script>
+<![CDATA[
+dofile(GetInfo(60) .. "aardwolf_colors.lua") -- Used to support Aard Colors for the cnote() function
+-- Basic print function that supports aard, xterm, and ANSI color codes [idea from Durel's Inventory script]
+function cnote(string)
+  AnsiNote(stylesToANSI(ColoursToStyles(string)))
+end 
+
+-- Check the directions in this order; the last one is filled in by elimination
+local CHECK_ORDER = { "N", "S", "W", "E", "U" }
+local LAST_DIR = "D"
+local TRAP = 6
+
+-- graffiti seconds value -> loop number (6 = trap)
+local LOOP_BY_SECONDS = { [22] = 1, [30] = 2, [32] = 3, [35] = 4, [37] = 5, [39] = TRAP }
+
+local found = {}  -- found[loop number] = direction
+local checked = 0
+
+local PREFIX = "@W[@x099Genie@W] @x045>> "
+local SUFFIX = " @x045<<@W"
+
+local function genieNote( text )
+  cnote( PREFIX .. text .. SUFFIX )
+end
+
+local function genieTell( text )
+  SendNoEcho( "gt " .. PREFIX .. text .. SUFFIX )
+end
+
+local function resetLoops()
+  found = {}
+  checked = 0
+end
+
+function aliasSandReset( name, line, args )
+  resetLoops()
+  genieNote( "@x048Reset. Start again at @x099" .. CHECK_ORDER[1] .. "@x048." )
+end
+
+function aliasLoopLook( name, lines, args )
+  genieNote( "@WProcessing Loop Data" )
+  Note()
+  EnableTriggerGroup( "GenieLoops", true )
+  SendNoEcho( "look graffiti" )
+end
+
+local function recordLoop( loop )
+  if found[loop] then
+    genieNote( "@x048Already have that one at @x099" .. found[loop] .. "@x048, not counted." )
+    return
+  end
+
+  checked = checked + 1
+  found[loop] = CHECK_ORDER[checked]
+
+  if checked < #CHECK_ORDER then
+    genieNote( "@x048Saved @x099" .. CHECK_ORDER[checked] .. "@x048. Next check @x099" .. CHECK_ORDER[checked + 1] .. "@x048." )
+    return
+  end
+
+  -- Five checked: the one number still missing belongs to the last direction
+  for i = 1, TRAP do
+    if not found[i] then found[i] = LAST_DIR end
+  end
+
+  -- Directions listed in loop order 1-5, trap left out
+  local order = ""
+  for i = 1, TRAP - 1 do
+    order = order .. found[i]
+  end
+  genieTell( "@x048" .. order )
+  resetLoops()
+end
+
+function findGenieLoop( name, lines, args )
+  EnableTrigger( "findGenieLoop", false )
+  local loop = LOOP_BY_SECONDS[tonumber(args.seconds)]
+
+  if not loop then
+    genieTell( "@x099ERROR!! This is not a loop." )
+    return
+  end
+
+  if loop == TRAP then
+    genieTell( "@x048Loop @x099TRAP@x048 is here." )
+  else
+    genieTell( "@x048Loop @x099" .. loop .. "@x048 is here." )
+  end
+  recordLoop( loop )
+end
+
+]]>
+
+</script>
+</muclient>
