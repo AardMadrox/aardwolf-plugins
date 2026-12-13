@@ -9,19 +9,23 @@
    purpose="Step-by-step pup pathing with named routes"
    date_written="2026-06-14"
    requires="4.40"
-   version="2.2"
+   version="2.3"
    save_state="y"
 >
 <description trim="y">
 PupPaths: Walk named paths one room at a time. Type the path keyword to advance.
 Commands:
   pp help                    - Show help
-  pp list                    - Open the paths window (add / delete from there)
+  pp list / pp config        - Open the paths window (add, delete, Begin / End recording)
   pp add &lt;name&gt; &lt;dirs&gt;       - Add a path
   pp del &lt;name&gt;              - Delete a path
   pp reset &lt;name&gt;            - Reset position on a path to step 1
   pp on / pp off             - Enable or disable PupPaths
   pp &lt;name&gt;                  - Advance one step on that path (eg: pp skd)
+  pp &lt;name&gt; begin            - Start recording a path from the room you are in
+  pp &lt;name&gt; end              - Stop and save (pp end also works)
+  pp undo / pp cancel        - Remove the last recorded step / throw it all away
+  pp + &lt;command&gt;             - While recording: run a command and force it into the path
 On the first clean run from step 1 to the end, the room numbers along a path are
 recorded via GMCP. After that, stepping off the path (eg backtracking a room) lets
 PupPaths recognize where you are and continue from that room instead of resetting.
@@ -131,6 +135,19 @@ DATA AND STATE
   proper file is missing, so nothing was lost. Do not remove that
   fallback without checking the old files are gone.
 
+THE RECORDER (v2.3)
+  OnPluginSent queues what goes to the MUD; nothing is written until GMCP
+  shows the room changed. A direction that matches an exit of the room you
+  left becomes a move; anything else that moved you becomes go:<command>.
+  Commands that did not move you are thrown away, except door and lever
+  verbs (do:<command>) and anything sent with pp +. Commands sent while
+  fighting are ignored. A move with no command behind it (flee, teleport)
+  pauses the recording until you are back in the last recorded room.
+  A recorded path already has every room number, so it is saved as
+  "recorded" without a separate clean run.
+  The window (pp list / pp config) has Begin, End, Undo and Cancel buttons.
+  Begin names the path after the area (room.info zone).
+
 THE PATHS WINDOW (v2.2)
   pp list opens a themed_miniwindows ThemedTextWindow, same recipe as
   Keycheck / MarketWatch: link text is Lua run in this plugin
@@ -177,7 +194,7 @@ WHEN EDITING
     <send>pp.help()</send>
   </alias>
 
-  <alias match="^pp list$" enabled="y" regexp="y" send_to="12" sequence="96">
+  <alias match="^pp (?:list|config)$" enabled="y" regexp="y" send_to="12" sequence="96">
     <send>pp.list()</send>
   </alias>
 
@@ -195,6 +212,26 @@ WHEN EDITING
 
   <alias match="^ppcharge$" enabled="y" regexp="y" send_to="12" sequence="96">
     <send>pp.charge()</send>
+  </alias>
+
+  <alias match="^pp ([^ ]+) begin$" enabled="y" regexp="y" send_to="12" sequence="97">
+    <send>pp.begin("%1")</send>
+  </alias>
+
+  <alias match="^pp (?:[^ ]+ )?end$" enabled="y" regexp="y" send_to="12" sequence="97">
+    <send>pp.finish()</send>
+  </alias>
+
+  <alias match="^pp undo$" enabled="y" regexp="y" send_to="12" sequence="96">
+    <send>pp.undo()</send>
+  </alias>
+
+  <alias match="^pp cancel$" enabled="y" regexp="y" send_to="12" sequence="96">
+    <send>pp.cancel()</send>
+  </alias>
+
+  <alias match="^pp \+ (.+)$" enabled="y" regexp="y" send_to="12" sequence="96">
+    <send>pp.force([==[%1]==])</send>
   </alias>
 
   <alias match="^pp ([^ ]+)$" enabled="y" regexp="y" send_to="12" sequence="500">
@@ -236,6 +273,9 @@ local ppCharge  = false
 local ppCombat  = false
 local ppPending = nil   -- { pname, pos } waiting for room confirmation
 local currentRoom = nil -- last room number seen via GMCP room.info
+local currentExits = {} -- exits of that room: dir -> room number
+local rec = nil         -- the path being recorded, or nil
+local currentZone = nil -- area keyword from room.info, eg "dunes"
 local ppSeq     = 0     -- step counter; lets a late auto-command timer detect staleness
 
 -- Theme palette (Eric's @x099 / @x045 / @W). The variable names are kept for the
@@ -267,6 +307,16 @@ local function queryCurrentRoom()
     local ret, datastring = CallPlugin(GMCP_HANDLER_ID, "gmcpdata_as_string", "room.info.num")
     if ret ~= 0 or not datastring then return nil end
     return tonumber(datastring)
+end
+
+-- Area keyword of the room you are in, lower case, or nil if unknown.
+local function areaKeyword()
+    if not currentZone then
+        local ret, zone = CallPlugin(GMCP_HANDLER_ID, "gmcpdata_as_string", "room.info.zone")
+        if ret == 0 and zone then currentZone = zone:match('^"?([^%s|"]+)"?$') end
+        if currentZone == "nil" then currentZone = nil end
+    end
+    return currentZone and currentZone:lower()
 end
 
 -- Ask the MUD to re-send room.info. This is a GMCP protocol message, NOT a
@@ -655,7 +705,7 @@ end
 function pp.help()
     CN(GREEN,  BG, "PupPaths Help")
     CN(WHITE,  BG, "pp help                  ", CYAN,   BG, "- Show this help")
-    CN(WHITE,  BG, "pp list                  ", CYAN,   BG, "- Open the paths window (add or delete paths there)")
+    CN(WHITE,  BG, "pp list                  ", CYAN,   BG, "- (or pp config) Paths window: add, delete, Begin / End recording")
     CN(WHITE,  BG, "pp add ", YELLOW, BG, "<name> <dirs>", WHITE, BG, "      ", CYAN, BG, "- Add a path  eg: pp add skd 3e2s;op d;d2sw3s")
     CN(WHITE,  BG, "pp del ", YELLOW, BG, "<name>", WHITE, BG, "             ", CYAN, BG, "- Delete a path")
     CN(WHITE,  BG, "pp reset ", YELLOW, BG, "<name>", WHITE, BG, "           ", CYAN, BG, "- Reset position on a path back to step 1")
@@ -663,6 +713,9 @@ function pp.help()
     CN(WHITE,  BG, "pp off                   ", CYAN,   BG, "- Disable PupPaths")
     CN(WHITE,  BG, "ppcharge                 ", CYAN,   BG, "- Toggle charge mode on/off (prepends 'charge' to each direction)")
     CN(YELLOW, BG, "pp <name>", WHITE, BG, "               ", CYAN, BG, "- Advance one step on that path  eg: pp skd")
+    CN(WHITE,  BG, "pp ", YELLOW, BG, "<name>", WHITE, BG, " begin / end     ", CYAN, BG, "- Record a path by walking it")
+    CN(WHITE,  BG, "pp undo / pp cancel      ", CYAN,   BG, "- While recording: drop the last step / the whole recording")
+    CN(WHITE,  BG, "pp + ", YELLOW, BG, "<command>", WHITE, BG, "           ", CYAN, BG, "- While recording: run a command and force it into the path")
     CN(GREEN,  BG, "Records each path's rooms on the first full run; then resumes mid-path (eg after a backtrack) instead of resetting.")
     CN(GREEN,  BG, "On a recorded path, pp <name> from off the path makes the mapper walk you to the path's start.")
     CN(GREEN,  BG, "Commands in a path (eg pull lever, enter portal) just work — move-or-stay is auto-detected via GMCP.")
@@ -858,6 +911,35 @@ local function ShowWindow(keep_scroll)
           code = "PP_ToggleCharge()", tip = "Turn charge mode " .. (ppCharge and "off" or "on") },
     }
     gWin:add_text(s, false, l)
+
+    -- Recorder buttons: the area you are standing in is the keyword
+    local segs
+    if rec then
+        segs = {
+            { text = " " },
+            { text = "[ pp " .. rec.name .. " end ]", colour = RED, code = "PP_EndClick()",
+              tip = "Stop recording and save path " .. rec.name },
+            { text = "  " },
+            { text = "[ Undo ]", colour = CYAN, code = "PP_UndoClick()",
+              tip = "Remove the last recorded step" },
+            { text = "  " },
+            { text = "[ Cancel ]", colour = CYAN, code = "PP_CancelClick()",
+              tip = "Throw this recording away" },
+            { text = "   Recording: ", colour = CYAN },
+            { text = tostring(#rec.steps) .. " steps", colour = WHITE },
+        }
+    else
+        local area = areaKeyword()
+        segs = {
+            { text = " " },
+            area and { text = "[ pp " .. area .. " begin ]", colour = RED, code = "PP_BeginClick()",
+                       tip = "Start recording a path named " .. area .. " from this room" }
+                 or  { text = "[ begin ]", colour = CYAN, code = "PP_BeginClick()",
+                       tip = "Area not known yet: move or type look, then click" },
+        }
+    end
+    s, l = winLine(segs)
+    gWin:add_text(s, false, l)
     gWin:add_text(winLine { { text = " " } }, false, {})
 
     local names = SortedNames()
@@ -951,7 +1033,9 @@ end
 -- Names the specific pp subcommands own: a path with one of these names
 -- could never be walked, because the subcommand alias is checked first.
 local RESERVED = { help = true, list = true, add = true, del = true,
-                   reset = true, on = true, off = true }
+                   reset = true, on = true, off = true,
+                   begin = true, ["end"] = true, undo = true,
+                   cancel = true, ["+"] = true, config = true }
 
 -- Why a (lower-cased, trimmed) name cannot be used, or nil if it can.
 local function NameProblem(pname)
@@ -1076,6 +1160,352 @@ function pp.off()
 end
 
 ---------------------------------------------------------
+-- Path recorder (pp <name> begin ... pp <name> end)
+---------------------------------------------------------
+
+local function words(str)
+    local t = {}
+    for w in str:gmatch("%S+") do t[w] = true end
+    return t
+end
+
+local DIR_NAMES = {
+    n = "n", s = "s", e = "e", w = "w", u = "u", d = "d",
+    north = "n", south = "s", east = "e", west = "w", up = "u", down = "d",
+}
+
+-- Open the way but never move you. Kept as do: steps.
+local OPENERS = words("open op ope unlock unl")
+-- Usually a lever or the like. Kept, but may turn out to be the move itself.
+local LEVERS = words("pull push press turn move")
+-- Verbs that normally move you: preferred when a room change is not an exit.
+local MOVERS = words("enter ent climb go jump crawl swim board leave exit"
+    .. " escape ride fly dive squeeze descend ascend recall home")
+-- Never treated as the command that moved you (look, combat, chat, items).
+local NEVER = words("look l exits scan consider con score sc inventory inv i"
+    .. " equipment eq who where cast c kill k murder hit flee backstab bs"
+    .. " circle bash kick trip disarm assist rescue get put give drop wear"
+    .. " wield remove hold quaff recite zap eat drink sacrifice sac say tell"
+    .. " reply gtell gt group follow sleep rest wake stand sit affects aff"
+    .. " help time save")
+
+local CANDIDATE_SECONDS = 5   -- a command older than this did not move you
+
+local function now()
+    if utils and utils.timer then return utils.timer() end
+    return os.time()
+end
+
+local function RecMsg(...) Msg(CYAN, BG, ...) end
+
+local function addStep(text, from, isMove)
+    rec.steps[#rec.steps + 1] = { text = text, from = from, move = isMove }
+    RecMsg("recorded ", WHITE, BG, tostring(#rec.steps), CYAN, BG, ": ", YELLOW, BG, text)
+    RedrawIfOpen()
+end
+
+-- Look at one command on its way to the MUD and queue it if it could matter.
+local function queueCommand(line, forced)
+    local cmd = line:match("^%s*(.-)%s*$")
+    if cmd == "" then return end
+    local lower = cmd:lower()
+    local verb, rest = lower:match("^(%S+)%s*(.*)$")
+
+    local dir = DIR_NAMES[lower]
+    if verb == "charge" then dir = DIR_NAMES[rest] end
+
+    -- "run 3n2e" is several moves in one command
+    if verb == "run" and rest:match("^[%dnsewud%s]+$") then
+        for count, d in rest:gmatch("(%d*)%s*([nsewud])") do
+            for _ = 1, tonumber(count) or 1 do queueCommand(d) end
+        end
+        return
+    end
+
+    local entry = { cmd = cmd, verb = verb, dir = dir, t = now(), forced = forced }
+    if not forced and not dir then
+        if ppCombat or NEVER[verb] or verb:sub(1, 1) == "'" then return end
+        if OPENERS[verb] then
+            entry.opener, entry.keep = true, true
+            entry.side = DIR_NAMES[rest]
+        elseif LEVERS[verb] then
+            entry.keep = true
+        end
+    end
+    rec.queue[#rec.queue + 1] = entry
+end
+
+local function dropStale()
+    local t, q = now(), {}
+    for _, e in ipairs(rec.queue) do
+        if e.keep or e.forced or t - e.t <= CANDIDATE_SECONDS then q[#q + 1] = e end
+    end
+    rec.queue = q
+end
+
+-- A direction that bumped into a closed door, then "open n", then "n" again:
+-- the first try did not move you. Type-ahead is all sent at once, so only a
+-- door command typed noticeably later counts as a retry.
+local function skipFailedTries(i)
+    local q = rec.queue
+    local first, opened = q[i], false
+    for j = i + 1, #q do
+        local e = q[j]
+        if e.opener and (e.side == nil or e.side == first.dir)
+           and e.t - first.t > 0.5 then
+            opened = true
+        elseif opened and e.dir == first.dir then
+            return j
+        end
+    end
+    return i
+end
+
+-- Which queued command took us into this room?  Returns index, direction.
+local function findMover(num, exits)
+    local q = rec.queue
+    for i, e in ipairs(q) do
+        if e.dir and exits[e.dir] == num then
+            return skipFailedTries(i), e.dir
+        end
+    end
+    for i, e in ipairs(q) do
+        if not e.dir and MOVERS[e.verb] then return i end
+    end
+    -- A direction whose destination GMCP does not give us
+    for i, e in ipairs(q) do
+        if e.dir and (num <= 0 or not exits[e.dir] or exits[e.dir] <= 0) then
+            return i, e.dir
+        end
+    end
+    -- Anything else recent: newest first
+    for i = #q, 1, -1 do
+        if not q[i].dir and not q[i].opener then return i end
+    end
+    return nil
+end
+
+-- Called for every room.info while recording.
+local function recordRoom(num, exits, previous, previousExits)
+    if rec.lost then
+        rec.queue = {}
+        if num == rec.anchor then
+            rec.lost = false
+            RecMsg("Back in room ", RED, BG, tostring(num), CYAN, BG, ", recording again.")
+        end
+        return
+    end
+
+    dropStale()
+    -- Unmappable rooms all read -1, so there a queued command is the only clue
+    if num == previous and not (num == -1 and #rec.queue > 0) then return end
+
+    local i, dir = findMover(num, previousExits)
+    if not i then
+        rec.queue = {}
+        rec.lost = true
+        RecMsg("You moved without a movement command (flee, teleport?). Paused: go back to room ",
+            RED, BG, tostring(rec.anchor), CYAN, BG, " to carry on, or pp cancel.")
+        return
+    end
+
+    local q = rec.queue
+    local from = rec.anchor
+    -- Door, lever and forced commands sent before the move come first
+    for j = 1, i - 1 do
+        if q[j].keep or q[j].forced then addStep("do:" .. q[j].cmd, from, false) end
+    end
+    addStep(dir or ("go:" .. q[i].cmd), from, true)
+    rec.anchor = num
+
+    local rest = {}
+    for j = i + 1, #q do rest[#rest + 1] = q[j] end
+    rec.queue = rest
+end
+
+-- Every command MUSHclient sends, including ones from aliases and plugins.
+function OnPluginSent(sText)
+    if not rec or rec.lost then return end
+    for line in sText:gmatch("[^\r\n]+") do
+        queueCommand(line, rec.forcing)
+    end
+end
+
+function pp.force(cmd)
+    if not rec then
+        Msg(RED, BG, "pp + only works while recording.")
+        return
+    end
+    if cmd:find("[|;]") then
+        Msg(RED, BG, "One command at a time, with no | or ; in it.")
+        return
+    end
+    rec.forcing = true
+    Execute(cmd)
+    rec.forcing = false
+    RecMsg("will keep ", YELLOW, BG, cmd)
+end
+
+function pp.begin(name)
+    local pname = name:lower()
+    if rec then
+        Msg(RED, BG, "Already recording '" .. rec.name .. "'. Use pp end or pp cancel.")
+        return
+    end
+    local problem = NameProblem(pname)
+    if problem then Msg(RED, BG, problem) return end
+
+    currentRoom = currentRoom or queryCurrentRoom()
+    requestRoom()   -- refreshes this room's exits
+    if not currentRoom then
+        Msg(YELLOW, BG, "Getting your current room, type that again.")
+        return
+    end
+
+    rec = { name = pname, anchor = currentRoom, steps = {}, queue = {} }
+    RecMsg("Recording '", WHITE, BG, pname, CYAN, BG, "' from room ",
+        RED, BG, tostring(currentRoom), CYAN, BG, ". Walk it, then: pp " .. pname .. " end")
+    if paths[pname] then
+        RecMsg("This replaces the existing '" .. pname .. "' when you end.")
+    end
+    RedrawIfOpen()
+end
+
+-- Turn the recorded steps into a dirs string, 3 x "n" becoming "3n".
+local function buildDirs(steps)
+    local segs, run, last, count = {}, "", nil, 0
+    local function flushDir()
+        if last then run = run .. (count > 1 and count or "") .. last end
+        last, count = nil, 0
+    end
+    local function flushRun()
+        flushDir()
+        if run ~= "" then segs[#segs + 1] = run end
+        run = ""
+    end
+    for _, st in ipairs(steps) do
+        if DIR_NAMES[st.text] then
+            if st.text ~= last then flushDir() last = st.text end
+            count = count + 1
+        else
+            flushRun()
+            segs[#segs + 1] = st.text
+        end
+    end
+    flushRun()
+    return table.concat(segs, ";")
+end
+
+function pp.finish()
+    if not rec then
+        Msg(RED, BG, "Not recording.")
+        return
+    end
+    -- Commands forced in after the last move still belong to the path
+    for _, e in ipairs(rec.queue) do
+        if e.forced then addStep("do:" .. e.cmd, rec.anchor, false) end
+    end
+    if #rec.steps == 0 then
+        RecMsg("Nothing recorded, so '" .. rec.name .. "' was not saved.")
+        rec = nil
+        RedrawIfOpen()
+        return
+    end
+
+    local dirs = buildDirs(rec.steps)
+    if dirs:find("|", 1, true) then
+        Msg(RED, BG, "A recorded command contains | so it cannot be saved. Use pp undo.")
+        return
+    end
+
+    local p = { dirs = dirs, pos = 1, rooms = {} }
+    for i, st in ipairs(rec.steps) do
+        if st.from > 0 then p.rooms[i] = st.from end
+    end
+    p.recorded = recordingComplete(p, #rec.steps)
+    local pname, total = rec.name, #rec.steps
+    paths[pname] = p
+    rec = nil
+    SaveData()
+
+    Msg(WHITE, BG, "Saved '", GREEN, BG, pname, WHITE, BG, "' (",
+        RED, BG, tostring(total), WHITE, BG, " steps): ", YELLOW, BG, dirs)
+end
+
+function pp.undo()
+    if not rec then
+        Msg(RED, BG, "Not recording.")
+        return
+    end
+    local st = table.remove(rec.steps)
+    if not st then
+        RecMsg("Nothing to undo.")
+        return
+    end
+    rec.queue = {}
+    RecMsg("removed ", YELLOW, BG, st.text)
+    if st.move then
+        rec.anchor = st.from
+        rec.lost = (currentRoom ~= st.from)
+        if rec.lost then
+            RecMsg("Go back to room ", RED, BG, tostring(st.from), CYAN, BG, " to carry on.")
+        end
+    end
+    RedrawIfOpen()
+end
+
+function pp.cancel()
+    if not rec then
+        Msg(RED, BG, "Not recording.")
+        return
+    end
+    RecMsg("Recording of '" .. rec.name .. "' thrown away.")
+    rec = nil
+    RedrawIfOpen()
+end
+
+-- Window buttons
+function PP_EndClick() pp.finish() end
+function PP_UndoClick() pp.undo() end
+function PP_CancelClick() pp.cancel() end
+
+function PP_BeginClick()
+    DoAfterSpecial(0.1, "PP_BeginArea()", 12)  -- modal boxes wait for the click to finish
+end
+
+-- Begin with the area as the keyword. If that name is taken, ask before
+-- replacing it, and offer the next free one (dunes2) instead.
+function PP_BeginArea()
+    local name = areaKeyword()
+    if not name then
+        requestRoom()
+        Msg(YELLOW, BG, "Area not known yet, click again in a moment.")
+        DoAfterSpecial(1, "PP_Redraw()", 12)
+        return
+    end
+    if paths[name] then
+        local answer = utils.msgbox(
+            "There is already a path named '" .. name .. "'.\n\nRecord over it?",
+            "PupPaths - Record", "yesno", "?", 2)
+        if answer ~= "yes" then
+            local n = 2
+            while paths[name .. n] do n = n + 1 end
+            local other = utils.inputbox("Record under which name instead?",
+                "PupPaths - Record", name .. n)
+            if not other then return end
+            name = other:lower():match("^%s*(.-)%s*$")
+            if paths[name] then
+                Msg(RED, BG, "'" .. name .. "' is also taken. Nothing started.")
+                return
+            end
+        end
+    end
+    pp.begin(name)
+end
+
+function PP_Redraw() RedrawIfOpen() end
+
+---------------------------------------------------------
 -- Lifecycle
 ---------------------------------------------------------
 
@@ -1115,6 +1545,20 @@ function OnPluginTelnetSubnegotiation(theType, data)
     -- we keep that value but never record or match on it.
     local num = tonumber(data:match('"num"%s*:%s*(%-?%d+)'))
     if num then
+        local exits = {}
+        local block = data:match('"exits"%s*:%s*{(.-)}')
+        if block then
+            for d, r in block:gmatch('"(%a)"%s*:%s*(%-?%d+)') do exits[d] = tonumber(r) end
+        end
+        local previous, previousExits = currentRoom, currentExits
+        currentExits = exits
+        local zone = data:match('"zone"%s*:%s*"([^"%s|]+)"')
+        if zone and zone ~= currentZone then
+            currentZone = zone
+            RedrawIfOpen()   -- the Begin button is named for the area
+        end
+        if rec then recordRoom(num, exits, previous, previousExits) end
+
         -- A room.info for the room we're already in (eg from 'look') is not a
         -- move — ignore it so it can't reset or advance a path.
         if num == currentRoom then return end
