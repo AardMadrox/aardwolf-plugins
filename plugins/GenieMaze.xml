@@ -23,8 +23,8 @@
     script="aliasLoopLook" name="aliasLoopLook" keep_evaluating="y" enabled="y" regexp="y" send_to="12" sequence="100">
   </alias>
   <alias
-    match="^sandreset$"
-    script="aliasSandReset" name="aliasSandReset" enabled="y" regexp="y" send_to="12" sequence="100">
+    match="^gmaze reset$"
+    script="aliasGenieReset" name="aliasGenieReset" enabled="y" regexp="y" send_to="12" sequence="100">
   </alias>
 </aliases>
 
@@ -66,6 +66,8 @@ local LOOP_BY_SECONDS = { [22] = 1, [30] = 2, [32] = 3, [35] = 4, [37] = 5, [39]
 
 local found = {}  -- found[loop number] = direction
 local checked = 0
+local timerGen = 0
+local TIMEOUT_SECONDS = 30 * 60  -- auto reset if a run isn't finished in 30 minutes
 
 local PREFIX = "@W[@x099Genie@W] @x045>> "
 local SUFFIX = " @x045<<@W"
@@ -81,9 +83,21 @@ end
 local function resetLoops()
   found = {}
   checked = 0
+  timerGen = timerGen + 1  -- invalidates any pending auto-reset timer
 end
 
-function aliasSandReset( name, line, args )
+local function armTimeout()
+  timerGen = timerGen + 1
+  DoAfterSpecial( TIMEOUT_SECONDS, "genieTimeout(" .. timerGen .. ")", sendto.script )
+end
+
+function genieTimeout( gen )
+  if gen ~= timerGen or checked == 0 then return end
+  resetLoops()
+  genieNote( "@x048Run not finished in 30 minutes, auto reset. Start again at @x099" .. CHECK_ORDER[1] .. "@x048." )
+end
+
+function aliasGenieReset( name, line, args )
   resetLoops()
   genieNote( "@x048Reset. Start again at @x099" .. CHECK_ORDER[1] .. "@x048." )
 end
@@ -103,6 +117,7 @@ local function recordLoop( loop )
 
   checked = checked + 1
   found[loop] = CHECK_ORDER[checked]
+  if checked == 1 then armTimeout() end
 
   if checked < #CHECK_ORDER then
     genieNote( "@x048Saved @x099" .. CHECK_ORDER[checked] .. "@x048. Next check @x099" .. CHECK_ORDER[checked + 1] .. "@x048." )
