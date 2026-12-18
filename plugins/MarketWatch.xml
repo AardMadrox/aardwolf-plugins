@@ -21,6 +21,10 @@
        marketw probe <num>            DEBUG: dump the raw 'lbid <num>' box
        marketw list | config          the watch-list window (edit / bids / mode)
        marketw win [on|off]           open / close that window
+       marketw reload                 save, then reload this plugin
+       marketw links on|off           clickable auction / market / list lines (item window)
+       marketw info <num>             item window for a market item
+       marketw ainfo <num>            item window for a live auction item
 
      Design notes:
        * 'market list' truncates the item description to 28 characters, and a
@@ -44,7 +48,7 @@
    purpose="Watch the market and auction channel for wanted items; one-click bids."
    date_written="2026-08-21"
    requires="4.73"
-   version="5.5"
+   version="6.1"
    save_state="y"
 >
 </plugin>
@@ -273,6 +277,62 @@ WATCH-LIST WINDOW (v5.3)
     drag bar).  gCfg.winpos < MGR_POS_VER deletes the saved mw_..._windowx/y
     once, since movewindow prefers a saved position to the default.
 
+CLICKABLE LINES AND THE ITEM WINDOW (v5.6)
+  * Triggers mw_link_auc / mw_link_mkt / mw_link_row omit the line and
+    MW_Link* print it again with Hyperlink to "mwainfo <n>" / "mwinfo <n>".
+    The row trigger is a loose fixed-width regex; parseListRow is the real test
+    and a non-row is re-printed unlinked, so a false match costs nothing.
+  * omit_from_output cannot be undone from a script, so the link triggers are
+    DISABLED while any of our own silent reads is running (gCapBusy > 0), or the
+    gagged 'market list' / 'lbid' / 'bid <n>' reply would be printed back.
+    Therefore EVERY silent read must go through silentCapture, never
+    Capture.untagged_output directly.  "marketw links off" and a saved
+    gCfg.links=false are honoured by the same linkTriggers () helper.
+  * Clicking opens MW_InfoOpen (family, num): 'bid <n>' for an auction,
+    'lbid <n>' for the market.  The window (MarketWatch_info) shows seller,
+    high bidder, bid, buyout, then [Bid...] [BUY OUT] [Refresh] [Close] and the
+    item's full text.  QP / TP listings say so; gold is never assumed.
+  * The 'bid <n>' reply has NOT been seen in full, so parseInfo matches labels
+    loosely and the seller falls back to the channel line (gSeen).  Whatever
+    it misses is still in the text underneath.
+  * Bid / BUY OUT re-ask for the item if its text is over INFO_STALE seconds old.
+  * "marketw reload" saves, then queues ReloadPlugin as a WORLD timer through the
+    script prefix (v6.0).  A timer created inside the plugin dies with the
+    plugin, so the v5.6 version never fired.  Needs a script prefix set.
+
+STRAY LINES IN THE ITEM WINDOW (v6.1)
+  * Capture.untagged_output brackets the command with marker lines and keeps
+    everything between them (the timeout is only a fallback), so combat lines
+    that arrive in that gap were swept into the window.  trimInfoLines keeps the
+    first dashed border through the last, only lines starting with | or +, plus
+    the auction reply's closing "Current bid on this item is ..." sentence.
+    The same trimming is what BlootReport's trimToIdBox does.
+
+ITEM WINDOW PLACEMENT (v5.9)
+  * Opens in the far upper left corner (0, 0), like BlootReport: the saved
+    movewindow variables (mw_MarketWatch_info_windowx / _windowy / _windowflags)
+    are deleted before every create.  A different item gets a fresh window
+    (gInfoKey); Refresh on the same item keeps it where it was dragged.
+  * A Close button sits at the bottom as well as the top row.
+
+MORE LINK LINES (v5.8)
+  * mw_link_bid covers "Bid of", "has bid", "has proxy bid" and the auction
+    "has placed a bid" lines; mw_link_min is the "Less than N minutes
+    remaining" line, linked to gLastMkt (the market line above it, at most
+    LC_LINK seconds old) because the line itself names no item.  Both are in
+    LINK_TRIGGERS, so they pause during silent reads like the others.
+
+WEAPON DAMAGE VS AARD (v5.7)
+  * The item window shows a weapon's Average Dam against an aard weapon of the
+    same level, using the same rules as ReportID (1-79 x2.5, 80+ x3, 287-291
+    count as 291): an "Avg dam" row in the header, and the +/- added after the
+    number on the Average Dam line itself.  Green over, red under, nothing
+    added on an exact match.  A line that already carries a +/- is left alone.
+  * ReportID (v1.1+) reprints its own copy of that line, which leaked into the
+    main window during a silent read.  silentCapture asks it to stay quiet with
+    CallPlugin (SetQuiet, 25 seconds, switched off again when the last silent
+    read ends).  If ReportID is not installed nothing happens.
+
 WHEN EDITING
   * keep_evaluating is essential on the channel triggers. MUSHclient stops
     the trigger chain on the first match, and the soundpack and channel
@@ -404,6 +464,58 @@ WHEN EDITING
    match="^(?:Market|Auction):.*\d+ ?min"
    script="MW_LastChanceDebug">
   </trigger>
+  <!-- v5.6 clickable lines.  These three OMIT the line from the output and the
+       script prints it again as a hyperlink to the item window.  keep_evaluating
+       is on, so every other trigger above (and other plugins) still sees the
+       line.  They are switched off while one of our own silent reads is in
+       flight (see silentCapture), or those gagged lines would be printed back,
+       and by "marketw links off". -->
+  <!-- "Auction: Nueve is auctioning <item> (Level 201, Num 173). Current bid is 100." -->
+  <trigger
+   enabled="y" regexp="y" keep_evaluating="y" sequence="105"
+   omit_from_output="y"
+   name="mw_link_auc"
+   match="^(?:Auction:\s*)?.+ is auctioning .+\(Level \d+, Num \d+\)"
+   script="MW_LinkAuctionLine">
+  </trigger>
+  <!-- "Market: Madrox is selling <item> (Level 1, Num 68222). Auction is for Gold." -->
+  <trigger
+   enabled="y" regexp="y" keep_evaluating="y" sequence="105"
+   omit_from_output="y"
+   name="mw_link_mkt"
+   match="^(?:Market:\s*)?.+ is selling .+\(Level \d+, Num \d+\)"
+   script="MW_LinkMarketLine">
+  </trigger>
+  <!-- one row of 'market list' / plain 'lbid': fixed width, num in columns 1-6,
+       item in 8-35, level 37-39, type 41-45.  parseListRow does the real check;
+       a line that is not a row is simply printed again, unlinked. -->
+  <trigger
+   enabled="y" regexp="y" keep_evaluating="y" sequence="105"
+   omit_from_output="y"
+   name="mw_link_row"
+   match="^[ \d]{6} .{28} [ \d]{3} [ \w*]{5} .{16} [ \d]{4} +\d.*$"
+   script="MW_LinkListRow">
+  </trigger>
+  <!-- v5.8: bid lines.  "Market: Bid of 12,845,678 gold on <item> (Level 176, Num 68215)",
+       "Market: X has bid / has proxy bid N gold on <item> (...)" and
+       "Auction: X has placed a bid for N gold on <item> (...)" -->
+  <trigger
+   enabled="y" regexp="y" keep_evaluating="y" sequence="105"
+   omit_from_output="y"
+   name="mw_link_bid"
+   match="^(?:(?:Market|Auction):\s*)?(?:Bid of [\d,]+ \w+ on |.+ has (?:proxy )?bid [\d,]+ \w+ on |.+ has placed a bid for [\d,]+ \w+ on ).+\(Level \d+, Num \d+\)"
+   script="MW_LinkBidLine">
+  </trigger>
+  <!-- "Market: Less than 15 minutes remaining on this item."  Names no item: it
+       belongs to the market line just above, so the link uses the same
+       remembered line the last-chance warning does. -->
+  <trigger
+   enabled="y" regexp="y" keep_evaluating="y" sequence="105"
+   omit_from_output="y"
+   name="mw_link_min"
+   match="^(?:Market:\s*)?Less than \d+ minutes? remaining"
+   script="MW_LinkMinutesLine">
+  </trigger>
   <!-- diagnostic only: "marketw auc debug" turns this on to capture line variants -->
   <trigger
    enabled="n" regexp="y" keep_evaluating="y" sequence="99"
@@ -439,6 +551,10 @@ WHEN EDITING
   <alias match="^(?:marketw|marketwatch) popup ?(.*)$"  enabled="y" regexp="y" ignore_case="y" script="MW_Cmd_Popup"  sequence="85"></alias>
   <alias match="^(?:marketw|marketwatch) withdrawroom(?: (.*))?$" enabled="y" regexp="y" ignore_case="y" script="MW_Cmd_WithdrawRoom" sequence="86"></alias>
   <alias match="^(?:marketw|marketwatch) withdraw(?: (.*))?$"     enabled="y" regexp="y" ignore_case="y" script="MW_Cmd_Withdraw"     sequence="85"></alias>
+  <alias match="^(?:marketw|marketwatch) reload$"                  enabled="y" regexp="y" ignore_case="y" script="MW_Cmd_Reload"       sequence="85"></alias>
+  <alias match="^(?:marketw|marketwatch) links ?(.*)$"             enabled="y" regexp="y" ignore_case="y" script="MW_Cmd_Links"        sequence="85"></alias>
+  <alias match="^(?:marketw|marketwatch) info (\d+)$"              enabled="y" regexp="y" ignore_case="y" script="MW_Click_MktInfo"    sequence="85"></alias>
+  <alias match="^(?:marketw|marketwatch) ainfo (\d+)$"             enabled="y" regexp="y" ignore_case="y" script="MW_Click_AucInfo"    sequence="85"></alias>
 
   <!-- internal: fired by the hyperlinks -->
   <alias match="^mwaucbid (\d+)$"   enabled="y" regexp="y" ignore_case="y" script="MW_Click_AucBid"   sequence="80"></alias>
@@ -448,6 +564,8 @@ WHEN EDITING
   <alias match="^mwbidamt (\d+) (\d+)$" enabled="y" regexp="y" ignore_case="y" script="MW_Click_BidAmt"   sequence="80"></alias>
   <alias match="^mwbidforce (\d+)$" enabled="y" regexp="y" ignore_case="y" script="MW_Click_BidForce" sequence="80"></alias>
   <alias match="^mwbuy (\d+)$"      enabled="y" regexp="y" ignore_case="y" script="MW_Click_Buy"      sequence="80"></alias>
+  <alias match="^mwinfo (\d+)$"     enabled="y" regexp="y" ignore_case="y" script="MW_Click_MktInfo"  sequence="80"></alias>
+  <alias match="^mwainfo (\d+)$"    enabled="y" regexp="y" ignore_case="y" script="MW_Click_AucInfo"  sequence="80"></alias>
 </aliases>
 
 <script>
@@ -474,6 +592,7 @@ local CLR_TAG  = "#875FFF"   -- x099  brackets, and muted secondary detail
 local CLR_NAME = "#00D7FF"   -- x045  plugin name, and anything needing notice
 local CLR_MSG  = "#FFFFFF"   -- W     message text
 local CLR_HI   = "#00FF87"   -- x048  values, commands, clickable actions
+local CLR_NEG  = "#FF0000"   -- @R    negatives (weapon below an aard weapon of its level)
 
 -- Roles mapped onto the four, so the rest of the code can stay readable.
 local CLR_WARN = CLR_NAME    -- refusals / attention
@@ -623,6 +742,65 @@ local function textsOf (lines)
 end
 
 -- =====================================================================
+-- Silent captures and the clickable-line triggers (v5.6)
+--
+-- The three "mw_link_*" triggers OMIT a line from the output and re-echo it
+-- as a hyperlink.  That is exactly wrong for a line that belongs to one of
+-- OUR silent reads ('market list', 'lbid <num>', 'bid <num>'): the capture
+-- gags those lines, and a link trigger that fired on them would print the
+-- whole thing back.  omit_from_output cannot be cancelled from a script, so
+-- instead the triggers are switched OFF for as long as any silent capture is
+-- in flight and back on when it finishes.  EVERY silent read must therefore
+-- go through silentCapture - do not call Capture.untagged_output directly.
+-- =====================================================================
+local LINK_TRIGGERS = { "mw_link_auc", "mw_link_mkt", "mw_link_row", "mw_link_bid", "mw_link_min" }
+local gCapBusy = 0
+
+local function linkTriggers ()
+  local want = (gCfg == nil or gCfg.links ~= false) and gCapBusy == 0
+  for _, n in ipairs (LINK_TRIGGERS) do pcall (EnableTrigger, n, want) end
+end
+
+-- ReportID rewrites a weapon's "Average Dam" line (adds +/- vs an aard weapon)
+-- and PRINTS the new copy, which would leak one line of a silently read box
+-- onto the screen.  Ask it to stay quiet for the length of a silent read.  It
+-- expires on its own (25s) if we never get to switch it back off.
+local REPORTID_ID = "71b9c7c30bee0d92a42e94d3"
+local function reportIdQuiet (on)
+  if IsPluginInstalled and IsPluginInstalled (REPORTID_ID) then
+    pcall (CallPlugin, REPORTID_ID, "SetQuiet", on and "25" or "0")
+  end
+end
+
+local function capEnd ()
+  if gCapBusy > 0 then gCapBusy = gCapBusy - 1 end
+  if gCapBusy == 0 then reportIdQuiet (false) end
+  linkTriggers ()
+end
+
+-- cmd is sent and its reply gagged; okcb (lines) runs when it completes and
+-- tocb () if it times out.  Returns pcall's ok, err (false = never started).
+local function silentCapture (cmd, okcb, tocb, secs)
+  if gCapBusy == 0 then reportIdQuiet (true) end
+  gCapBusy = gCapBusy + 1
+  linkTriggers ()
+  local done = false
+  local ok, err = pcall (Capture.untagged_output, cmd, true, true, true,
+    function (lines)
+      if not done then done = true; capEnd () end
+      okcb (lines)
+    end,
+    false,
+    function ()
+      if not done then done = true; capEnd () end
+      if tocb then tocb () end
+    end,
+    secs or 12)
+  if not ok and not done then done = true; capEnd () end
+  return ok, err
+end
+
+-- =====================================================================
 -- Persistent data  (own file - SetVariable is lost on manual reinstall)
 -- =====================================================================
 -- =====================================================================
@@ -666,6 +844,7 @@ gCfg = {
   lastchance  = true,     -- act on the closing-soon warning at all
   lcwindow    = 20,       -- a warning of this many minutes or fewer counts
   lcdebug     = false,    -- echo every market line that mentions minutes
+  links       = true,     -- auction / market / list-row lines are clickable (v5.6)
 }
 
 local gWatch = {}         -- { {raw=, pieces=, max=, added=}, ... }
@@ -1202,10 +1381,8 @@ function MW_NextProbe ()
   end
   local num = table.remove (gQueue, 1)
   gProbeCount = gProbeCount + 1
-  local ok, err = pcall (Capture.untagged_output, probeCmd (num),
-    true, true, true,
+  local ok, err = silentCapture (probeCmd (num),
     function (lines) MW_ProbeDone (num, lines) end,
-    false,
     function () MW_ProbeTimeout (num) end,
     12)
   if not ok then
@@ -3145,6 +3322,715 @@ function MW_Cmd_Win (name, line, wildcards)
   echoHi ("watch-list window is ", want and "ON" or "OFF", "")
 end
 
+-- =====================================================================
+-- Clickable lines and the item-info window (v5.6)
+--
+-- Three triggers (mw_link_auc / mw_link_mkt / mw_link_row) take an auction
+-- line, a market announcement line or a row of the market list, OMIT it from
+-- the output and print it again as a hyperlink in its own colours.  Clicking
+-- it reads the item silently - 'bid <num>' for an auction, 'lbid <num>' for
+-- the market - and shows the answer in a window: seller, high bidder, current
+-- bid and (market) buyout pulled out at the top, the buttons below them and
+-- the item's full text underneath.
+--
+--   [ Bid... ]       asks for an amount in an input box, then confirms.  There
+--                    for every item, including QP and TP listings, which the
+--                    window says are not priced in gold.
+--   [ BUY OUT n ]    market items that state a buyout, after a yes/no.
+--
+-- Nothing is ever sent without those clicks, and both refuse to act on text
+-- older than INFO_STALE seconds - they refresh it instead.
+--
+-- The rules from the watch-list window apply here too: a link's text is Lua
+-- run on mouse-down inside the window's own hotspot callback, so every button
+-- only calls MW_InfoClick, which defers MW_InfoDo by 0.2s.  The line links are
+-- ordinary aliases and need no such care.
+--
+-- The `bid <num>` reply has not been seen in full: its labels are matched
+-- loosely, and the seller falls back to the name on the channel line
+-- (gSeen).  Whatever is not recognised is still there in the full text.
+-- =====================================================================
+local INFO_ID    = "MarketWatch_info"
+local INFO_MAXH  = 560
+local INFO_LEFT, INFO_TOP = 0, 0      -- far upper left corner, like BlootReport
+local INFO_STALE = 180     -- seconds before Bid / Buy out insist on a refresh
+local gInfo      = nil     -- the window object
+local gInfoKey   = nil     -- "family:num" of the item the window was created for
+local gInfoItem  = nil     -- { family, num, inf, lines, when } being shown
+local gInfoBusy  = false   -- a silent read is in flight
+local gSeen      = { auc = {}, mkt = {} }   -- num -> what the line itself said
+local gSeenAdds  = 0
+
+local CUR_TEXT = { gold = "gold", qp = "QP (quest points)", tp = "TP (trivia points)" }
+
+local function normCurrency (c)
+  c = tostring (c or ""):lower ()
+  if c == "" then return nil end
+  if c == "gold" or c == "gp" then return "gold" end
+  if c == "qp" or c:find ("quest", 1, true) then return "qp" end
+  if c == "tp" or c:find ("trivia", 1, true) then return "tp" end
+  return c
+end
+
+local function curShort (c)
+  if c == "qp" then return "QP" end
+  if c == "tp" then return "TP" end
+  return c or "gold"
+end
+
+local function seenAdd (family, num, t)
+  t.when = os.time ()
+  local old = gSeen [family] [num]
+  if old then
+    for k, v in pairs (old) do if t [k] == nil then t [k] = v end end
+  end
+  gSeen [family] [num] = t
+  gSeenAdds = gSeenAdds + 1
+  if gSeenAdds >= 100 then
+    gSeenAdds = 0
+    local cutoff = os.time () - 6 * 3600
+    for _, tbl in pairs (gSeen) do
+      for n, s in pairs (tbl) do
+        if (s.when or 0) < cutoff then tbl [n] = nil end
+      end
+    end
+  end
+end
+
+-- "| Label : value |"  or  "Label: value"
+local function plainValue (text)
+  local label, value = boxValue (text)
+  if label then return label, value end
+  local l, v = text:match ("^%s*([%a][%a%s]-)%s*:%s*(.+)$")
+  if l then return (l:lower ():gsub ("%s+", " ")), trim (v) end
+  return nil
+end
+
+local function parseInfo (texts)
+  local inf  = {}
+  local prev = nil     -- label of the previous box line, for wrapped values
+  for _, t in ipairs (texts) do
+    -- the auction reply ends with a plain sentence, not a box row:
+    --   "Current bid on this item is 665 gold (No bid yet)."
+    --   "Current bid on this item is 700 gold (Carnivaen)."
+    local amt, cur, who = t:match ("[Cc]urrent bid on this item is%s+([%d,]+)%s*(%a*)%s*%(([^)]*)%)")
+    if not amt then
+      amt, cur = t:match ("[Cc]urrent bid on this item is%s+([%d,]+)%s*(%a*)")
+    end
+    if amt then
+      local n = firstNumber (amt)
+      if cur ~= "" then inf.currency = inf.currency or cur end
+      if who and who:lower ():find ("no bid", 1, true) then
+        -- nobody has bid: the figure is the price to open at, not a bid to beat
+        inf.nobid  = true
+        inf.minbid = inf.minbid or n
+      else
+        inf.bid    = inf.bid or n
+        inf.bidder = inf.bidder or (who ~= "" and who or nil)
+      end
+      prev = nil
+    else
+      local label, value = plainValue (t)
+      if label then
+        prev = label
+      else
+        -- "|            : chimera      |" continues the line above it
+        local more = (prev == "name") and t:match ("^%s*|%s*:%s*(.-)%s*|%s*$")
+        if more and more ~= "" and inf.name then
+          inf.name = inf.name .. " " .. more
+        else
+          prev = nil
+        end
+      end
+      if label and value ~= "" then
+        local ad = value:match ("Average Dam%s*:%s*(%d+)")
+        if ad then inf.avgdam = inf.avgdam or tonumber (ad) end
+        if label == "name" then
+          inf.name = inf.name or value
+        elseif label == "type" or label == "level" then
+          -- the box puts the level on the Type line: "Armor     Level  :   24"
+          inf.level = inf.level or tonumber (value:match ("[Ll]evel%s*:%s*(%d+)"))
+                      or (label == "level" and firstNumber (value)) or nil
+        elseif label:find ("sold by", 1, true) or label == "seller"
+               or label:find ("auctioned by", 1, true) or label:find ("auctioneer", 1, true) then
+          inf.seller = inf.seller or value
+        elseif label == "current bid" or label == "last bid" then
+          -- "100,000 gold (Carnivaen)": the bracket is the high bidder, the
+          -- same inference parseStats already makes; "(No bid yet)" is nobody
+          local who2 = value:match ("%(([^)]+)%)")
+          inf.currency = inf.currency or value:match ("^[%d,]+%s+(%a+)")
+          if who2 and who2:lower ():find ("no bid", 1, true) then
+            inf.nobid  = true
+            inf.minbid = inf.minbid or firstNumber (value)
+          else
+            inf.bid    = inf.bid or firstNumber (value)
+            inf.bidder = inf.bidder or who2
+          end
+        elseif label:find ("buyout", 1, true) or label:find ("buy out", 1, true)
+               or label:find ("buy now", 1, true) then
+          inf.buyout = inf.buyout or firstNumber (value)
+        elseif label:find ("min", 1, true) and label:find ("bid", 1, true) then
+          inf.minbid = inf.minbid or firstNumber (value)
+        elseif label:find ("bidder", 1, true) or label:find ("winning", 1, true)
+               or label:find ("high bid", 1, true) or label:find ("highest bid", 1, true) then
+          inf.bidder = inf.bidder or value:match ("^(.-)%s*%(") or value
+        elseif label:find ("will end", 1, true) or label:find ("ends in", 1, true)
+               or label:find ("time left", 1, true) or label:find ("time remaining", 1, true) then
+          inf.endsin = inf.endsin or value
+        end
+      end
+    end
+  end
+  return inf
+end
+
+-- Weapon average damage against an aard weapon of the same level (the rules
+-- ReportID uses).  1-79: level x 2.5; 80 and up: level x 3; 287-291 all count
+-- as 291, because bonus loot drops the level and no aard weapon exists at
+-- 287-290.  Returns the aard figure, or nil when the level is unusable.
+local function aardTarget (level)
+  level = tonumber (level)
+  if not level or level < 1 then return nil end
+  if level >= 287 and level <= 291 then level = 291 end
+  return (level < 80) and (level * 2.5) or (level * 3)
+end
+
+local function fmtDiff (n)
+  if n == math.floor (n) then return string.format ("%d", n) end
+  return string.format ("%.1f", n)
+end
+
+-- "+42" / "-30" / nil when there is nothing to say (no level, or an exact match)
+local function aardDiff (level, avg)
+  local t = aardTarget (level)
+  avg = tonumber (avg)
+  if not t or not avg then return nil end
+  local d = avg - t
+  if d == 0 then return nil end
+  return d, (d > 0 and "+" or "") .. fmtDiff (d)
+end
+
+-- The "Average Dam : 494" line of a weapon, with the difference added after the
+-- number, taking the same number of padding spaces out so the | stays put.
+-- Returns new runs, or nil to leave the line alone (not that line, nothing to
+-- add, or the game / ReportID already put a +/- after the number).
+local function damLineRuns (runs, level)
+  local text = {}
+  for _, r in ipairs (runs) do text [#text + 1] = r.text or "" end
+  local joined = table.concat (text)
+  local _, numEnd = joined:find ("Average Dam%s*:%s*%d+")
+  if not numEnd then return nil end
+  if joined:sub (numEnd + 1):match ("^%s*[+-]%d") then return nil end
+  local d, str = aardDiff (level, joined:match ("Average Dam%s*:%s*(%d+)"))
+  if not d then return nil end
+  local insert = " " .. str
+  local spaces = #(joined:match ("^ *", numEnd + 1))
+  local drop   = math.min (#insert, math.max (spaces - 1, 0))
+  local base   = (runs [1] and runs [1].textcolour) or col (CLR_MSG)
+  return {
+    { text = joined:sub (1, numEnd),              textcolour = base },
+    { text = insert, textcolour = col ((d > 0) and CLR_HI or CLR_NEG) },
+    { text = joined:sub (numEnd + 1 + drop),      textcolour = base },
+  }
+end
+
+local function askYes (msg)
+  local ok, r = pcall (utils.msgbox, msg, "MarketWatch", "yesno", "?", 2)
+  return ok and r == "yes"
+end
+
+local function infoClose ()
+  local w = gInfo
+  gInfo = nil
+  if w then pcall (function () w:delete () end) end
+  pcall (WindowDelete, INFO_ID)
+  pcall (Repaint)
+end
+
+local function infoBuild ()
+  local it = gInfoItem
+  if not it or not gHaveWin then return end
+  local inf = it.inf
+
+  -- never reuse an object the library no longer knows about (zombie guard)
+  if gInfo and not (ThemedWindowClass and ThemedWindowClass.window_map
+                    and ThemedWindowClass.window_map [INFO_ID]) then
+    gInfo = nil
+    pcall (WindowDelete, INFO_ID)
+  end
+
+  -- A different item gets a fresh window in the upper left corner, as
+  -- BlootReport does; Refresh and a reread of the SAME item keep the window
+  -- where it was dragged.  Safe to tear down here: this runs from the capture
+  -- callback, never from inside one of the window's own hotspots.
+  local key = it.family .. ":" .. tostring (it.num)
+  if gInfo and gInfoKey ~= key then
+    local old = gInfo
+    gInfo = nil
+    pcall (function () old:delete () end)
+    pcall (WindowDelete, INFO_ID)
+  end
+
+  if not gInfo then
+    -- movewindow reopens a window wherever it was last dragged, so forget that
+    -- every time and let the default (0, 0) apply
+    for _, k in ipairs { "_windowx", "_windowy", "_windowflags" } do
+      DeleteVariable ("mw_" .. INFO_ID .. k)
+    end
+    gInfoKey = key
+    local ok, w = pcall (ThemedTextWindow,
+      INFO_ID,
+      INFO_LEFT, INFO_TOP,  -- far upper left corner
+      600, 300,        -- default size (fit_contents resizes it)
+      "MarketWatch - item info",
+      "center",
+      true,            -- [x] in the title bar
+      false,           -- resizeable
+      true,            -- text scrolls: the item text can be long
+      false, false, false,
+      true,            -- autowrap
+      POPUP_FONT, POPUP_FONT_SIZE,
+      POPUP_FONT, POPUP_FONT_SIZE,
+      400,             -- max lines
+      nil,
+      true,            -- defer showing until drawn
+      false, nil,
+      "Close the item window")
+    if not ok or not w then
+      dbg ("item window unavailable: " .. tostring (w))
+      return
+    end
+    gInfo = w
+    if gInfo.textrect and gInfo.textrect.font_bold then
+      gInfo.textrect.font = gInfo.textrect.font_bold
+    end
+    local prior = gInfo.do_on_delete
+    gInfo.do_on_delete = function (self)
+      if prior then prior (self) end
+      if gInfo == self then gInfo = nil end
+    end
+  end
+
+  gInfo:clear (false)
+
+  local function line (segs)
+    local s, l = promptLine (segs)
+    if #s == 0 then s = { { text = " ", textcolour = col (CLR_MSG) } } end
+    gInfo:add_text (s, false, l)
+  end
+  local function kv (k, v, colour)
+    line { { text = string.format (" %-13s", k .. ":"), colour = CLR_TAG },
+           { text = v, colour = colour or CLR_MSG } }
+  end
+  local function btn (label, colour, what, tip)
+    return { text = "[ " .. label .. " ]", colour = colour,
+             code = string.format ("MW_InfoClick(%q)", what), tip = tip }
+  end
+
+  local c    = inf.currency or "gold"
+  local name = inf.name or ("item " .. it.num)
+
+  line { { text = " " .. name, colour = CLR_HI } }
+  local kind = (it.family == "auc") and ("Auction " .. it.num .. "  (live auction)")
+                                     or ("Market item " .. it.num)
+  if inf.level then kind = kind .. "   Level " .. inf.level end
+  line { { text = " " .. kind, colour = CLR_DIM } }
+  if c ~= "gold" then
+    line { { text = " Priced in " .. (CUR_TEXT [c] or c) .. ", not gold.", colour = CLR_NAME } }
+  end
+
+  -- the auction ('bid <n>') reply does not name the seller; only the channel line does
+  kv ("Seller", inf.seller or ((it.family == "auc") and "- (not in the auction reply)" or "-"))
+  local who = inf.bidder or "-"
+  if inf.bidder and gmcp_name and inf.bidder:lower () == gmcp_name:lower () then
+    who = who .. "  (you)"
+  end
+  kv ("High bidder", who)
+  kv ("Current bid", inf.nobid and "none yet" or
+      (inf.bid and (commafy (inf.bid) .. " " .. curShort (c)) or "-"))
+  if inf.minbid then kv (inf.nobid and "Opens at" or "Min bid", commafy (inf.minbid) .. " " .. curShort (c)) end
+  if it.family == "mkt" then
+    kv ("Buyout", inf.buyout and (commafy (inf.buyout) .. " " .. curShort (c)) or "none",
+        inf.buyout and CLR_HI or CLR_TAG)
+  end
+  if inf.endsin then kv ("Ends in", inf.endsin) end
+  if inf.avgdam then
+    local target = aardTarget (inf.level)
+    local d, str = aardDiff (inf.level, inf.avgdam)
+    local segs = { { text = string.format (" %-13s", "Avg dam:"), colour = CLR_TAG },
+                   { text = tostring (inf.avgdam), colour = CLR_MSG } }
+    if d then
+      segs [#segs + 1] = { text = "  " .. str, colour = (d > 0) and CLR_HI or CLR_NEG }
+      segs [#segs + 1] = { text = "  vs aard " .. fmtDiff (target), colour = CLR_DIM }
+    elseif target then
+      segs [#segs + 1] = { text = "  = aard " .. fmtDiff (target), colour = CLR_HI }
+    end
+    line (segs)
+  end
+
+  local segs = { { text = " " }, btn ("Bid...", CLR_HI, "bid", "Type an amount, then confirm") }
+  if it.family == "mkt" and inf.buyout then
+    segs [#segs + 1] = { text = "  " }
+    segs [#segs + 1] = btn ("BUY OUT " .. commafy (inf.buyout) .. " " .. curShort (c), CLR_NAME,
+                            "buy", "Pay the buyout price (asks first)")
+  end
+  segs [#segs + 1] = { text = "  " }
+  segs [#segs + 1] = btn ("Refresh", CLR_TAG, "refresh", "Read the item again")
+  segs [#segs + 1] = { text = " " }
+  segs [#segs + 1] = btn ("Close", CLR_TAG, "close", "Close this window")
+  line (segs)
+
+  line { { text = " " .. string.rep ("-", 60), colour = CLR_TAG } }
+  local shown = 0
+  for _, runs in ipairs (it.lines or {}) do
+    local s = {}
+    for _, r in ipairs (runs) do
+      if (r.text or "") ~= "" then
+        s [#s + 1] = { text = r.text, textcolour = r.textcolour or col (CLR_MSG) }
+      end
+    end
+    local damruns = damLineRuns (runs, inf.level)
+    if damruns then s = damruns end
+    if #s == 0 then s = { { text = " ", textcolour = col (CLR_MSG) } } end
+    gInfo:add_text (s, false, {})
+    shown = shown + 1
+    if shown >= 150 then break end
+  end
+  if shown == 0 then
+    line { { text = " (nothing came back for this item)", colour = CLR_NAME } }
+  end
+
+  -- a Close button at the bottom too (v5.9): the text can be long enough to scroll
+  line { { text = " " } }
+  line { { text = " " }, btn ("Close", CLR_NAME, "close", "Close this window") }
+
+  pcall (function () gInfo:fit_contents (1000, INFO_MAXH) end)
+  pcall (function () gInfo:set_scroll (1) end)    -- top, buttons first
+  gInfo:draw ()
+  gInfo:show ()
+  pcall (Repaint)
+end
+
+-- The silent read is bracketed by marker lines and keeps EVERYTHING that
+-- arrives between them, so a combat line landing in that gap ends up in the
+-- window.  Keep only the item box: from the first dashed border to the last,
+-- dropping any line in between that is not a box line, plus the plain
+-- "Current bid on this item is ..." sentence an auction reply ends with.
+-- With fewer than two borders (an error message, an unknown reply) nothing is
+-- touched, so a reply we do not understand is still shown whole.
+local function trimInfoLines (lines)
+  local function isBorder (t) return t:find ("^%s*%+%-%-%-%-+%+?%s*$") ~= nil end
+  local first, last
+  for i, runs in ipairs (lines or {}) do
+    if isBorder (styleText (runs)) then first = first or i; last = i end
+  end
+  if not first or first == last then return lines end
+  local out = {}
+  for i = first, last do
+    local t = styleText (lines [i])
+    if t:find ("^%s*[|+]") then out [#out + 1] = lines [i] end
+  end
+  for i = last + 1, #lines do
+    if styleText (lines [i]):find ("^%s*Current bid on this item") then
+      out [#out + 1] = lines [i]
+    end
+  end
+  return out
+end
+
+local function infoShow (family, num, lines)
+  lines = trimInfoLines (lines)
+  local texts = textsOf (lines)
+  local seen  = gSeen [family] [num] or {}
+  local inf   = parseInfo (texts)
+  inf.name     = inf.name   or seen.name or seen.listname
+  inf.seller   = inf.seller or seen.seller
+  inf.level    = inf.level  or seen.level
+  if not inf.nobid then inf.bid = inf.bid or seen.bid end   -- a channel line's bid goes stale
+  inf.currency = normCurrency (inf.currency) or normCurrency (seen.currency) or "gold"
+  gInfoItem = { family = family, num = num, inf = inf, lines = lines, when = os.time () }
+  infoBuild ()
+end
+
+-- family "auc" reads with 'bid <num>', "mkt" with 'lbid <num>'
+function MW_InfoOpen (family, num)
+  num = tonumber (num)
+  if not num then return end
+  if not gHaveWin then warn ("themed_miniwindows did not load - no window is possible.") return end
+  if not gHaveCapture then warn ("wrapped_captures.lua is not available - cannot read the item silently.") return end
+  if not IsConnected () then warn ("not connected.") return end
+  if gInfoBusy then warn ("still reading the last item - try again in a moment.") return end
+  gInfoBusy = true
+  local cmd = (family == "auc") and (CMD_AUCID:gsub ("%$num", intstr (num))) or probeCmd (num)
+  local ok = silentCapture (cmd,
+    function (lines)
+      gInfoBusy = false
+      infoShow (family, num, lines)
+    end,
+    function ()
+      gInfoBusy = false
+      warn ("item " .. num .. " did not answer in time - nothing to show.")
+    end,
+    12)
+  if not ok then
+    gInfoBusy = false
+    warn ("could not start the read.")
+  end
+end
+
+-- Bid / Buy out act on text that may have been sitting on screen a while.
+local function infoStale (it)
+  if os.time () - it.when > INFO_STALE then
+    echo ("that item was read over " .. math.floor (INFO_STALE / 60) ..
+          " minutes ago - refreshing it.  Click again once it has updated.")
+    MW_InfoOpen (it.family, it.num)
+    return true
+  end
+  return false
+end
+
+local function infoBid ()
+  local it = gInfoItem
+  if not it or infoStale (it) then return end
+  local inf  = it.inf
+  local what = curShort (inf.currency)
+  local name = inf.name or ("item " .. it.num)
+
+  local msg = "Your bid, in " .. what .. ", on:\n  " .. name .. "\n"
+  if inf.nobid  then msg = msg .. "No bids yet.  " end
+  if inf.bid    then msg = msg .. "Current bid " .. commafy (inf.bid)    .. ".  " end
+  if inf.minbid then msg = msg .. (inf.nobid and "Opens at " or "Min bid ") .. commafy (inf.minbid) .. ".  " end
+  msg = msg .. "\n(1b, 500m, 25k and 1,200,000 all work.)"
+
+  local r = askText (msg, "MarketWatch - bid on " .. it.num,
+                     inf.minbid and tostring (inf.minbid) or "",
+    function (s)
+      local v = parseAmount (s)
+      if not v then return nil, "Could not read that as an amount." end
+      if inf.minbid and v < inf.minbid then
+        return nil, "The minimum bid is " .. commafy (inf.minbid) .. "."
+      end
+      if inf.bid and inf.bid > 1 and v <= inf.bid then
+        return nil, "That does not beat the current bid of " .. commafy (inf.bid) .. "."
+      end
+      return v
+    end)
+  if not r then return end
+  local amt = parseAmount (r)
+  if not amt then return end
+
+  local q = "Bid " .. commafy (amt) .. " " .. what .. " on:\n  " .. name
+  if inf.bidder and gmcp_name and inf.bidder:lower () == gmcp_name:lower () then
+    q = q .. "\n\nYou are already the high bidder here."
+  end
+  if not askYes (q) then echo ("cancelled - nothing sent.") return end
+
+  local num = it.num
+  if it.family == "auc" then
+    local cmd = CMD_AUC:gsub ("%$num", intstr (num)):gsub ("%$amt", intstr (amt))
+    gLastBid = { num = num, amt = amt, auction = true, when = os.time (),
+                 second = gAucBid [num] ~= nil, prev = gAucAmt [num] }
+    gAucBid [num] = os.time ()
+    gAucAmt [num] = amt
+    saveData ()
+    echoHi ("sending: ", cmd, "   (" .. name .. ")")
+    Send (cmd)
+  else
+    local cmd = CMD_BID:gsub ("%$num", intstr (num)):gsub ("%$amt", intstr (amt))
+    gLastBid = { num = num, amt = amt, auction = false, when = os.time (),
+                 prevbid = gBid [num], prevamt = gMktAmt [num] }
+    gBid [num] = os.time ()
+    gMktAmt [num] = amt
+    saveData ()
+    echoHi ("sending: ", cmd, "   (" .. name .. ")")
+    Send (cmd)
+  end
+end
+
+local function infoBuy ()
+  local it = gInfoItem
+  if not it or infoStale (it) then return end
+  local inf = it.inf
+  if it.family ~= "mkt" or not inf.buyout then
+    warn ("this item has no buyout price.")
+    return
+  end
+  local what = curShort (inf.currency)
+  local name = inf.name or ("item " .. it.num)
+  if not askYes ("Buy out for " .. commafy (inf.buyout) .. " " .. what .. ":\n  " .. name ..
+                 "\n\nThis wins it outright.") then
+    echo ("cancelled - nothing sent.")
+    return
+  end
+  local num = it.num
+  local cmd = CMD_BUY:gsub ("%$num", intstr (num)):gsub ("%$amt", intstr (inf.buyout))
+  gBid [num] = os.time ()
+  gLastBid = { num = num, amt = inf.buyout, auction = false, when = os.time () }
+  saveData ()
+  echoHi ("sending: ", cmd, "   (buyout on " .. name .. ")")
+  Send (cmd)
+end
+
+function MW_InfoClick (what)
+  DoAfterSpecial (0.2, string.format ("MW_InfoDo (%q)", tostring (what)), sendto.script)
+end
+
+function MW_InfoDo (what)
+  if what == "close" then infoClose () return end
+  local it = gInfoItem
+  if not it then return end
+  if what == "refresh" then MW_InfoOpen (it.family, it.num)
+  elseif what == "bid" then infoBid ()
+  elseif what == "buy" then infoBuy ()
+  end
+end
+
+-- #RRGGBB for a MUSHclient colour number (which is BGR)
+local function rgbName (n)
+  n = tonumber (n)
+  if not n then return "silver" end
+  return string.format ("#%02X%02X%02X", n % 256, math.floor (n / 256) % 256,
+                        math.floor (n / 65536) % 256)
+end
+
+-- Print the omitted line again, run by run in its own colours.  With no
+-- action it is printed as plain text - the line is already gone from the
+-- output, so it must ALWAYS be printed, whatever else went wrong.
+local function linkLine (styles, line, action, hint)
+  local printed = false
+  if type (styles) == "table" then
+    for _, run in ipairs (styles) do
+      local t = run.text or ""
+      if t ~= "" then
+        printed = true
+        if action then
+          Hyperlink (action, t, hint, rgbName (run.textcolour), rgbName (run.backcolour), 0, 1)
+        else
+          ColourTell (rgbName (run.textcolour), rgbName (run.backcolour), t)
+        end
+      end
+    end
+  end
+  if not printed then Note (line) return end
+  ColourNote (CLR_MSG, "", "")
+end
+
+-- "Auction: Nueve is auctioning <item> (Level 201, Num 173). Current bid is 100."
+function MW_LinkAuctionLine (name, line, wildcards, styles)
+  line = tostring (line)
+  local item, level, num = line:match ("is auctioning%s+(.-)%s*%(Level%s+(%d+),%s*Num%s+(%d+)%)")
+  num = tonumber (num)
+  if num then
+    local seller = line:match ("^%s*[Aa]uction:%s*(.-)%s+is auctioning")
+                or line:match ("^%s*(.-)%s+is auctioning")
+    local cur = line:match ("[Cc]urrent bid is%s+([%d,]+)")
+    seenAdd ("auc", num, { seller = seller, name = item, level = tonumber (level),
+                           bid = cur and tonumber ((cur:gsub (",", ""))) or nil })
+  end
+  linkLine (styles, line, num and ("mwainfo " .. num),
+            "Show the item: " .. (CMD_AUCID:gsub ("%$num", intstr (num or 0))))
+end
+
+-- "Market: Madrox is selling <item> (Level 1, Num 68222). Auction is for Gold."
+function MW_LinkMarketLine (name, line, wildcards, styles)
+  line = tostring (line)
+  local item, level, num = line:match ("is selling%s+(.-)%s*%(Level%s+(%d+),%s*Num%s+(%d+)%)")
+  num = tonumber (num)
+  if num then
+    local seller = line:match ("^%s*[Mm]arket:%s*(.-)%s+is selling")
+                or line:match ("^%s*(.-)%s+is selling")
+    seenAdd ("mkt", num, { seller = seller, name = item, level = tonumber (level),
+                           currency = line:match ("[Aa]uction is for%s+(%a+)") })
+  end
+  linkLine (styles, line, num and ("mwinfo " .. num),
+            "Show the item: " .. (CMD_PROBE:gsub ("%$num", intstr (num or 0))))
+end
+
+-- one row of 'market list' / 'lbid' with no number
+function MW_LinkListRow (name, line, wildcards, styles)
+  line = tostring (line)
+  local row = parseListRow (line)
+  if row then
+    seenAdd ("mkt", row.num, { listname = row.visible, level = row.level, currency = row.ctype })
+  end
+  linkLine (styles, line, row and ("mwinfo " .. row.num),
+            row and ("Show the item: " .. (CMD_PROBE:gsub ("%$num", intstr (row.num)))) or nil)
+end
+
+-- "Market: Bid of 12,845,678 gold on <item> (Level 176, Num 68215)"
+-- "Market: X has proxy bid N gold on <item> (...)"
+-- "Auction: X has placed a bid for N gold on <item> (...)"
+function MW_LinkBidLine (name, line, wildcards, styles)
+  line = tostring (line)
+  local amt, cur, item, level, num =
+    line:match ("([%d,]+)%s+(%a+)%s+on%s+(.-)%s*%(Level%s+(%d+),%s*Num%s+(%d+)%)")
+  num = tonumber (num)
+  local auction = line:match ("^%s*[Aa]uction:") ~= nil or line:find ("has placed a bid", 1, true) ~= nil
+  if num then
+    local t = { name = item, level = tonumber (level), currency = cur }
+    -- "Bid of" and "placed a bid" state the price; a proxy figure is a ceiling
+    if line:find ("Bid of", 1, true) or line:find ("placed a bid", 1, true) then
+      t.bid = amt and tonumber ((amt:gsub (",", ""))) or nil
+    end
+    seenAdd (auction and "auc" or "mkt", num, t)
+  end
+  linkLine (styles, line, num and ((auction and "mwainfo " or "mwinfo ") .. num),
+            "Show the item: " .. ((auction and CMD_AUCID or CMD_PROBE):gsub ("%$num", intstr (num or 0))))
+end
+
+-- "Market: Less than 15 minutes remaining on this item."
+function MW_LinkMinutesLine (name, line, wildcards, styles)
+  line = tostring (line)
+  local m = gLastMkt
+  local num = (m and m.num and os.time () - m.when <= LC_LINK) and m.num or nil
+  linkLine (styles, line, num and ("mwinfo " .. num),
+            num and ("Show the item: " .. (CMD_PROBE:gsub ("%$num", intstr (num)))) or nil)
+end
+
+function MW_Click_MktInfo (name, line, wildcards) MW_InfoOpen ("mkt", wildcards [1]) end
+function MW_Click_AucInfo (name, line, wildcards) MW_InfoOpen ("auc", wildcards [1]) end
+
+-- marketw links [on|off]
+function MW_Cmd_Links (name, line, wildcards)
+  local arg = trim (wildcards [1]):lower ()
+  if arg == "on" then gCfg.links = true
+  elseif arg == "off" then gCfg.links = false
+  elseif arg ~= "" then warn ("usage: marketw links on|off") return end
+  saveData ()
+  linkTriggers ()
+  echoHi ("clickable lines are ", gCfg.links and "ON" or "OFF", "")
+  if arg == "" then
+    ColourNote (CLR_DIM, "", "  Auction lines, market lines and rows of the market list open the")
+    ColourNote (CLR_DIM, "", "  item window when clicked.  marketw links on|off")
+  end
+end
+
+-- marketw reload: save, then let MUSHclient reload this plugin.
+--
+-- v6.0 fix: a timer made with DoAfterSpecial from INSIDE the plugin belongs to
+-- the plugin, and reloading the plugin deletes that timer, so the reload (the
+-- timer's own command) never ran.  The timer has to belong to the WORLD.  The
+-- script prefix (usually "/") sends a line to the world's own script engine,
+-- and a DoAfterSpecial made there is a world timer that survives the unload.
+-- This is the same way ReportID's "rid reload" does it.  The one second delay
+-- lets this alias finish first.  Everything that must survive (watch list,
+-- ledgers, settings) is in the data file already - saveData makes sure it is
+-- current.
+function MW_Cmd_Reload ()
+  saveData ()
+  local id     = GetPluginID ()
+  local prefix = GetAlphaOption ("script_prefix") or ""
+  if prefix == "" then
+    warn ("the world has no script prefix set (Game > Configure > Scripting), so " ..
+          "I cannot queue a reload from here.  Use the Plugins window: select " ..
+          TAG .. " and press Reload.")
+    return
+  end
+  echo ("reloading...")
+  Execute (prefix .. string.format (
+    'DoAfterSpecial (1, "ReloadPlugin (\'%s\')", sendto.script)', id))
+end
+
 function MW_Cmd_Popup (name, line, wildcards)
   local arg = trim (wildcards [1]):lower ()
   if arg == "on"  then gCfg.popup = true
@@ -3282,9 +4168,8 @@ function MW_Cmd_Scan ()
   gScanning  = true
   gScanStart = os.time ()
   echo ("reading the market...")
-  local ok, err = pcall (Capture.untagged_output, "market list",
-                         true, true, true, MW_ListCaptured, false,
-                         MW_ListTimeout, 20)
+  local ok, err = silentCapture ("market list", MW_ListCaptured,
+                                 MW_ListTimeout, 20)
   if not ok then
     gScanning = false
     warn ("capture failed: " .. tostring (err))
@@ -3629,7 +4514,7 @@ function MW_Cmd_Probe (name, line, wildcards)
   if not gHaveCapture then warn ("wrapped_captures.lua not available.") return end
   local num = tonumber (wildcards [1])
   echoHi ("probing item ", tostring (num), " with '" .. probeCmd (num) .. "' - raw output follows:")
-  Capture.untagged_output (probeCmd (num), true, true, true,
+  silentCapture (probeCmd (num),
     function (lines)
       local texts = textsOf (lines)
       for i, t in ipairs (texts) do
@@ -3642,7 +4527,7 @@ function MW_Cmd_Probe (name, line, wildcards)
                   "  bid=" .. tostring (st.bid) ..
                   "  minbid=" .. tostring (st.minbid))
     end,
-    false, function () warn ("probe timed out.") end, 12)
+    function () warn ("probe timed out.") end, 12)
 end
 
 function MW_Cmd_Help ()
@@ -3676,6 +4561,11 @@ function MW_Cmd_Help ()
   helpLine ("marketw throttle <n>",     "how many items one scan may check")
   helpLine ("marketw probe <num>",          "dump the raw 'lbid <num>' box")
   helpLine ("marketw debug",                "toggle diagnostics")
+  Note ("")
+  helpLine ("marketw reload",               "save, then reload this plugin")
+  helpLine ("marketw links on|off",         "auction / market / list lines are clickable (item window)")
+  helpLine ("marketw info <num>",           "item window for a market item (same as clicking it)")
+  helpLine ("marketw ainfo <num>",          "item window for a live auction item")
   Note ("")
   ColourNote (CLR_MSG, "", "  Patterns")
   ColourNote (CLR_DIM, "", "    Matching is loose: case, punctuation and decoration are ignored, and")
@@ -3803,12 +4693,11 @@ local function clickBid (num, forced, amt)
   if forced then bidVerified (num, true, amt) return end
 
   echo ("re-checking item " .. num .. " before bidding...")
-  local ok = pcall (Capture.untagged_output, probeCmd (num), true, true, true,
+  local ok = silentCapture (probeCmd (num),
     function (lines)
       if gRows [num] then gRows [num].stats = parseStats (num, textsOf (lines)) end
       bidVerified (num, false, amt)
     end,
-    false,
     function () warn ("re-check timed out - nothing sent.") end,
     12)
   if not ok then warn ("re-check failed to start - nothing sent.") end
@@ -3897,6 +4786,7 @@ function OnPluginInstall ()
   pcall (WindowDelete, MGR_ID)
   EnableTrigger ("mw_auc_debug", gCfg.aucdebug and true or false)
   EnableTrigger ("mw_lc_debug",  gCfg.lcdebug  and true or false)
+  linkTriggers ()                               -- honours "marketw links off"
   if not gHaveCapture then
     warn ("wrapped_captures.lua did not load - scanning will not work.")
   end
