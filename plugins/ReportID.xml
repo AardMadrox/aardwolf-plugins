@@ -10,7 +10,7 @@
    save_state="y"
    date_written="2026-11-24"
    requires="4.80"
-   version="1.0"
+   version="1.1"
 >
 <description trim="y">
 <![CDATA[
@@ -79,6 +79,13 @@ HOW IT WORKS
   Each finished item is broadcast (BroadcastPlugin 1, serialized table),
   as the original did.
 
+QUIET MODE (v1.1)
+  SetQuiet(seconds) is a global function other plugins reach with
+  CallPlugin. While it is on, the hidden Average Dam line is not printed
+  again. MarketWatch uses it around its silent item reads, because the
+  game box is hidden there and only this one line was leaking onto the
+  screen. It expires on its own; SetQuiet(0) turns it off at once.
+
 DATA AND STATE
   idType (identify / c identify / lore) via SetVariable, save_state on.
 
@@ -140,7 +147,7 @@ WHEN EDITING
 require "serialize"
 require "aardwolf_colors"   -- TruncateStyles, StylesToColours
 
-local VERSION = "1.0"
+local VERSION = "1.1"
 
 ------------------------------------------------------------------------
 -- Colors: Eric's standard theme
@@ -200,6 +207,7 @@ local started  = false  -- seen the first border of this id yet
 local bagId    = nil
 local bagItems = {}
 local aardLevel = nil   -- level from the last Type line (dam line rewrite)
+local quietUntil = 0    -- os.time() until which the dam line rewrite stays silent
 
 ------------------------------------------------------------------------
 -- Small helpers
@@ -582,6 +590,15 @@ function AardLevelCapture(name, line, wildcards)
    aardLevel = wildcards[1]
 end
 
+-- Called by other plugins (CallPlugin) around a silent read of their own, so
+-- the rewritten Average Dam line is not printed into the main window while
+-- the rest of the box is hidden.  It expires by itself after the given number
+-- of seconds, so a plugin that dies mid read can never leave this stuck on.
+function SetQuiet(secs)
+   secs = tonumber(secs) or 0
+   if secs > 0 then quietUntil = os.time() + secs else quietUntil = 0 end
+end
+
 local function EchoStyles(styles)
    for _, s in ipairs(styles) do
       ColourTell(RGBColourToName(s.textcolour), RGBColourToName(s.backcolour), s.text)
@@ -594,6 +611,7 @@ end
 function AardDamLine(name, line, wildcards, styles)
    local level = aardLevel
    aardLevel = nil   -- use it once, never let a stale level carry over
+   if os.time() < quietUntil then return end   -- a silent read: line stays hidden
 
    local ok = pcall(function()
       local _, numEnd = string.find(line, "Average Dam :%s*%d+")
