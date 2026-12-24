@@ -9,7 +9,7 @@
    language="Lua"
    purpose="All-around key manager: keyring window, walk-to key rooms, keyrecord, krk, warnkey"
    date_written="2026-06-18"
-   version="4.7"
+   version="4.9"
    save_state="y"
 >
 </plugin>
@@ -129,7 +129,22 @@ THE MIND'S EYE (v4.6)
 DEBUG
   local debug = true prints each keyring name and keyrecord's counts.
 
+QW ON ARRIVAL (v4.8)
+  [go] / key name: once GMCP says you are in the target room, runs
+  "qw <keyword>" (Search and Destroy) so kk can kill the mob. Already
+  there = runs at once. Entry field mob = keyword, "none" = never, nil =
+  guess from "from" if SnD's mobs table knows that name. keyrecord fills
+  it for corpse / steal / given keys ("none" for bought ones). "keymob"
+  lists and sets it. A walk that never arrives is dropped after GO_WAIT.
+
+KEYMOB TAB (v4.9)
+  A third tab button next to 201 / Sub. Lists both tabs' keys (201 then
+  Sub) with room number and qw keyword; click either to type a new one,
+  [here] sets the room to where you stand. "keymob" opens it.
+
 HISTORY
+  v4.9 (2026-12-23): keymob tab in the window, edit rooms and keywords.
+  v4.8 (2026-12-23): qw the key's mob after [go]; keymob.
   v4.7 (2026-12-03): Mind's Eye commands sent without echo; the identify
   boxes (and blank lines) are gagged while a run is identifying.
   v4.6 (2026-12-03): The Mind's Eye pickup, recordeye, 201 tab tally.
@@ -463,6 +478,15 @@ HISTORY
   </alias>
   <alias
     enabled="y"
+    match="^keymob(?:\s+(\d+)(?:\s+(.+?))?)?\s*$"
+    regexp="y"
+    name="KeyMob"
+    script="KeyMobCmd"
+    sequence="100"
+  >
+  </alias>
+  <alias
+    enabled="y"
     match="^keyrecord(?:\s+(\S+))?\s*$"
     regexp="y"
     name="KeyRecord"
@@ -489,7 +513,7 @@ HISTORY
 require "gmcphelper"
 
 -- Keep in step with version= above; shown on load so a reload is visible.
-local VERSION = "4.7"
+local VERSION = "4.9"
 
 -- Standard colour theme
 local CLR_TAG  = "#875FFF"   -- x099 brackets
@@ -571,6 +595,7 @@ local eyes = {}
 local TABS = { "201", "Sub" }
 local keys = { ["201"] = {}, ["Sub"] = {} }
 local cur_tab = "201"
+local edit_view = false     -- the keymob tab is open (cur_tab is kept)
 
 -- "201" / "sub" (any case) -> tab name, else nil.
 local function TabFromWord(w)
@@ -613,7 +638,9 @@ local function CopyKey(k)
   return { name = k.name, from = tostring(k.from or "?"), area = tostring(k.area or ""),
            room = tonumber(k.room), rough = (k.rough == true) or nil,
            cmd = (type(k.cmd) == "string" and k.cmd ~= "") and k.cmd or nil,
-           warn = (k.warn == true) or nil, ring_id = tonumber(k.ring_id) }
+           warn = (k.warn == true) or nil,
+           mob = (type(k.mob) == "string" and k.mob ~= "") and k.mob or nil,
+           ring_id = tonumber(k.ring_id) }
 end
 
 -- disk_text = the file's contents as this plugin last read or wrote them.
@@ -641,6 +668,7 @@ local function SaveData()
       if k.rough then extra = extra .. ", rough = true" end
       if k.cmd then extra = extra .. string.format(", cmd = %q", k.cmd) end
       if k.warn then extra = extra .. ", warn = true" end
+      if k.mob then extra = extra .. string.format(", mob = %q", k.mob) end
       if k.ring_id then extra = extra .. string.format(", ring_id = %.0f", k.ring_id) end
       out[#out + 1] = string.format("      { name = %q, from = %q, area = %q, room = %s%s },\n",
         k.name, k.from or "?", k.area or "", k.room and tostring(k.room) or "nil", extra)
@@ -1047,7 +1075,7 @@ end
 local function TabSegs()
   local segs = { { text = " " } }
   for _, tab in ipairs(TABS) do
-    if tab == cur_tab then
+    if tab == cur_tab and not edit_view then
       segs[#segs + 1] = { text = "[ " .. tab .. " ]", colour = CLR_HI }
     else
       segs[#segs + 1] = { text = "[ " .. tab .. " ]", colour = CLR_TAG,
@@ -1055,6 +1083,13 @@ local function TabSegs()
     end
     segs[#segs + 1] = { text = "   " }
   end
+  if edit_view then
+    segs[#segs + 1] = { text = "[ keymob ]", colour = CLR_HI }
+    return segs               -- Refresh / Remove All belong to the key tabs
+  end
+  segs[#segs + 1] = { text = "[ keymob ]", colour = CLR_TAG, code = "KW_Edit()",
+                      tip = "Edit each key's room number and qw keyword" }
+  segs[#segs + 1] = { text = "   " }
   segs[#segs + 1] = { text = "[ Refresh ]", colour = CLR_NAME, code = "KW_Refresh()",
                       tip = "Read your keyring again (a key you took off, new timers)" }
   segs[#segs + 1] = { text = "   " }
@@ -1086,14 +1121,79 @@ end
 -- Draw cur_tab from the last keyring capture. keep_scroll: a redraw of a
 -- window that is already up (after a click, keyroom, keyrecord) stays where
 -- you were reading instead of jumping back to the top.
+local MobKeywordFor, ShowMobNotes   -- set further down
+
+-- Show the finished text: fit, scroll, raise.
+local function PresentWindow(keep)
+  -- 400px tall at most; the rest scrolls (wheel or scrollbar).
+  pcall(function() gWin:fit_contents(2000, 400) end)
+  -- Scroll AFTER fitting: add_text follows the newest line like a console,
+  -- and rows above the viewport get no hotspot when drawn. setScroll clamps
+  -- an out-of-range line, so a kept position past the end is safe.
+  pcall(function() gWin:set_scroll(keep or 1) end)
+  gWin:draw()
+  gWin:show()
+  -- The layout's invisible drag bar (z 154) eats clicks on windows under it.
+  pcall(WindowSetZOrder, WIN_ID, 99999)
+  pcall(Repaint)
+end
+
+-- The keymob tab: every key, 201 list then Sub list.
+local function DrawMobView()
+  local function line(segs)
+    local s, l = winLine(segs)
+    gWin:add_text(s, false, l)
+  end
+  line(TabSegs())
+  for _, tab in ipairs(TABS) do
+    line { { text = " " } }
+    line { { text = " " .. tab, colour = CLR_NAME } }
+    if #keys[tab] == 0 then
+      line { { text = "   none yet; keyrecord adds them.", colour = CLR_TAG } }
+    else
+      line { { text = "  #         " .. pad("Key", 32) .. pad("From", 26) ..
+                      " " .. pad("Room", 14) .. "qw keyword", colour = CLR_TAG } }
+    end
+    for i, k in ipairs(keys[tab]) do
+      local ref = string.format("%q,%d", tab, i)
+      local uid = RoomFor(k)
+      local room = uid and (tostring(uid) .. (k.rough and "*" or "")) or "set"
+      local kw = MobKeywordFor(k)
+      line {
+        { text = string.format(" %3d  ", KeyNum(tab, i)), colour = CLR_TAG },
+        { text = uid and "[go]" or " -- ", colour = uid and CLR_HI or CLR_TAG,
+          code = uid and ("KW_Goto(" .. ref .. ")") or nil,
+          tip = uid and ("Walk to room " .. uid) or nil },
+        { text = " " },
+        { text = pad(k.name, 31) .. " ", colour = CLR_MSG },
+        { text = pad(k.from or "?", 26) .. " ", colour = CLR_MSG },
+        { text = room, colour = uid and CLR_HI or CLR_WARN, code = "KW_EditRoom(" .. ref .. ")",
+          tip = "Change the room number for " .. k.name },
+        { text = string.rep(" ", math.max(1, 7 - #room)) },
+        { text = "[here]", colour = CLR_NAME, code = "KW_Here(" .. ref .. ")",
+          tip = "Set the room to the one you are standing in" },
+        { text = " " },
+        { text = kw or "-", colour = kw and CLR_HI or CLR_TAG, code = "KW_EditMob(" .. ref .. ")",
+          tip = "Change the qw keyword for " .. k.name },
+      }
+    end
+  end
+  line { { text = " " } }
+  line { { text = " Click a room number or a qw keyword to change it.  * = only the area entrance.", colour = CLR_TAG } }
+end
+
 local function ShowKeyWindow(keep_scroll)
-  if not last_have then return end
-  local rows, short = BuildRows(cur_tab, last_have)
+  local rows, short
+  if not edit_view then
+    if not last_have then return end
+    rows, short = BuildRows(cur_tab, last_have)
+  end
   local keep = nil
   if keep_scroll and gWin and gWin.textrect then
     keep = tonumber(gWin.textrect.display_start_line)
   end
   if not ensureWin() then
+    if edit_view then ShowMobNotes() return end
     ShowKeyNotes(rows)
     if cur_tab == "201" then
       for _, seg in ipairs(EyeSegs()) do ColourTell(seg.colour, "black", seg.text) end
@@ -1102,6 +1202,11 @@ local function ShowKeyWindow(keep_scroll)
     return
   end
   gWin:clear(false)
+  if edit_view then
+    DrawMobView()
+    PresentWindow(keep)
+    return
+  end
 
   local s, l = winLine(TabSegs())
   gWin:add_text(s, false, l)
@@ -1204,23 +1309,13 @@ local function ShowKeyWindow(keep_scroll)
     { text = " it.", colour = CLR_TAG },
   }, false, {})
 
-  -- 400px tall at most; the rest scrolls (wheel or scrollbar).
-  pcall(function() gWin:fit_contents(2000, 400) end)
-  -- Scroll AFTER fitting: add_text follows the newest line like a console,
-  -- and rows above the viewport get no hotspot when drawn. setScroll clamps
-  -- an out-of-range line, so a kept position past the end is safe.
-  pcall(function() gWin:set_scroll(keep or 1) end)
-  gWin:draw()
-  gWin:show()
-  -- The layout's invisible drag bar (z 154) eats clicks on windows under it.
-  pcall(WindowSetZOrder, WIN_ID, 99999)
-  pcall(Repaint)
+  PresentWindow(keep)
 end
 
 -- Redraw the window if it is up, keeping the scroll.
 -- Safe from inside a link click: no WindowDelete happens here.
 local function RedrawIfOpen()
-  if gWin and last_have then
+  if gWin and (last_have or edit_view) then
     ShowKeyWindow(true)
   end
 end
@@ -1228,8 +1323,10 @@ end
 -- Tab button click. A different tab starts at the top.
 function KW_Tab(tab)
   tab = TabFromWord(tab)
-  if not tab or tab == cur_tab then return end
-  cur_tab = tab
+  if not tab or (tab == cur_tab and not edit_view) then return end
+  -- no keyring data yet (keymob opened the window): read it first
+  cur_tab, edit_view = tab, false
+  if not last_have then Execute("keycheck") return end
   pending_removeall = nil
   ShowKeyWindow(false)
 end
@@ -1315,6 +1412,7 @@ function KW_Goto(tab, i)
   local uid = RoomFor(k)
   if not uid then return end
   KeyNote("Walking to " .. k.name .. " (" .. (k.from or "?") .. ", room " .. uid .. ")")
+  KG_Arm(k, uid)               -- before walking, so arrival is not missed
   Execute("mapper goto " .. uid)
 end
 
@@ -1442,6 +1540,8 @@ local HELP = {
                                  "first in red, with time left. Opens the 201 tab at level 201, Sub below." },
   { "keycheck help",             "This list." },
   { "keycheck reload",           "Reload the plugin (also re-reads the data file)." },
+  { "keymob",                    "Open the keymob tab: rooms and qw keywords, click to edit." },
+  { "keymob <#> <keyword>",      "Set key <#>'s mob keyword (none = no qw, auto = guess again)." },
   { "keyrecord",                 "Stand where a key comes from and type it, then get the key: looted",
                                  "from a corpse or container, picked up, stolen, bought, or handed to",
                                  "you by a mob. Passes count too: anything the keyring accepts is",
@@ -1496,10 +1596,12 @@ function KeyCheckHelp(name, line, wildcards)
   local window = {
     { "[ 201 ]  [ Sub ]", "Tabs: keys for level 201, and keys you gather below 201." },
     { "",                 "Click a tab to switch." },
+    { "[ keymob ]",       "Both lists with room numbers and qw keywords; click one to change it." },
     { "[ Refresh ]",      "Read your keyring again: shows a key you took off by hand, new timers." },
     { "",                 "(It refreshes by itself when a key on your list goes on the keyring.)" },
     { "[ Remove All ]",   "Take every key on the open tab off your keyring. Click twice; the list stays." },
-    { "[go]",             "Walk there with the mapper (the key name works too)." },
+    { "[go]",             "Walk there with the mapper (the key name works too). If the key" },
+    { "",                 "comes from a mob, runs qw <keyword> on arrival so kk can kill it." },
     { "[remove]",         "Take that key off your keyring (it goes to your inventory)." },
     { "[move]",           "Move the key to the other tab (201 <-> Sub), e.g. a Sub key you get at 201." },
     { "[delete]",         "Delete the key from Keycheck for good. Click once, it turns into" },
@@ -1618,6 +1720,113 @@ local function RoomZone(uid)
   return r and r.a and r.a ~= "" and r.a or nil
 end
 
+-- ---------------- qw the key's mob on arrival ----------------
+local GMCP_HANDLER_ID = "3e7dedbe37e44942dd46d264"
+local GO_WAIT = 180          -- seconds a walk has to arrive
+
+local go_target = nil        -- { uid, kw, gen }
+local go_gen = 0
+
+-- "Philip the rat" -> "philip", "a large orc" -> "orc"
+local function GuessKeyword(from)
+  local s = StripColours(from or ""):lower():gsub(" %(steal%)$", "")
+  s = s:gsub(",.*$", ""):gsub("%s+of%s+.*$", ""):gsub("%s+the%s+.*$", "")
+  local last = nil
+  for w in s:gmatch("%a[%a'%-]*") do
+    if w ~= "a" and w ~= "an" and w ~= "the" and w ~= "some" then last = w end
+  end
+  return last
+end
+
+-- The qw keyword for a key, or nil when it does not come from a mob.
+local function MobKeyword(k)
+  if k.mob then
+    if k.mob == "none" then return nil end
+    return k.mob
+  end
+  -- not set: only guess when SnD has seen a mob by that exact name
+  local from = (k.from or ""):gsub(" %(steal%)$", "")
+  if not QueryRow(SND_DB, "SELECT 1 AS x FROM mobs WHERE lower(mob) = " ..
+                  SqlStr(from:lower()) .. " LIMIT 1") then return nil end
+  return GuessKeyword(from)
+end
+
+MobKeywordFor = MobKeyword
+
+-- keymob without themed_miniwindows: the same two lists in the output window.
+ShowMobNotes = function()
+  KeyNote("Rooms and qw keywords (keyroom <#> / keymob <#> <keyword> to change):")
+  for _, tab in ipairs(TABS) do
+    ColourNote(CLR_NAME, "black", "  " .. tab)
+    for i, k in ipairs(keys[tab]) do
+      ColourTell(CLR_TAG, "black", string.format("  %3d  ", KeyNum(tab, i)))
+      ColourTell(CLR_MSG, "black", pad(k.name, 32))
+      ColourTell(CLR_NAME, "black", pad(tostring(k.room or "no room"), 9))
+      ColourNote(CLR_HI, "black", MobKeyword(k) or "-")
+    end
+  end
+end
+
+local function DoQw(kw)
+  Execute("qw " .. kw)
+end
+
+-- Called by [go]. A new click replaces any walk still waiting.
+function KG_Arm(k, uid)
+  go_gen = go_gen + 1
+  go_target = nil
+  local kw = MobKeyword(k)
+  if not kw then return end
+  if HereRoom() == uid then
+    DoQw(kw)
+    return
+  end
+  go_target = { uid = uid, kw = kw, gen = go_gen }
+  DoAfterSpecial(GO_WAIT, "KG_Expire(" .. go_gen .. ")", sendto.script)
+end
+
+function KG_Expire(gen)
+  if go_target and go_target.gen == tonumber(gen) then go_target = nil end
+end
+
+-- half a second after arriving, so the room has finished printing
+function KG_Arrived(gen, kw)
+  if tonumber(gen) == go_gen then DoQw(kw) end
+end
+
+function OnPluginBroadcast(msg, id, name, text)
+  if not go_target or id ~= GMCP_HANDLER_ID or text ~= "room.info" then return end
+  if HereRoom() ~= go_target.uid then return end
+  local t = go_target
+  go_target = nil
+  DoAfterSpecial(0.5, string.format("KG_Arrived(%d, %q)", t.gen, t.kw), sendto.script)
+end
+
+-- keymob [<#> [<keyword>|none|auto]]
+function KeyMobCmd(name, line, wildcards)
+  Sync()
+  local num = tonumber(wildcards[1] or "")
+  if not num then
+    edit_view = true
+    ShowKeyWindow(false)
+    return
+  end
+  local tab, i = FromNum(num)
+  local k = tab and keys[tab][i]
+  if not k then
+    KeyNote("No key #" .. num .. ". keyroom lists them.", CLR_WARN)
+    return
+  end
+  local arg = (wildcards[2] or ""):lower()
+  if arg ~= "" then
+    if arg == "auto" then k.mob = nil else k.mob = arg end
+    Save()
+  end
+  local kw = MobKeyword(k)
+  KeyNote("#" .. num .. " " .. k.name .. (kw and (": [go] runs qw " .. kw) or ": [go] runs no qw."), CLR_HI)
+  RedrawIfOpen()
+end
+
 -- keyroom [<#> [here|<roomid>|clear]]  (numbers: 1-100 = 201 tab, 101-200 = Sub)
 function KeyRoomCmd(name, line, wildcards)
   Sync()
@@ -1696,6 +1905,68 @@ function KeyRoomCmd(name, line, wildcards)
   end
 
   RedrawIfOpen()
+end
+
+-- ---------------- keymob tab clicks ----------------
+function KW_Edit()
+  edit_view = true
+  pending_removeall = nil
+  ShowKeyWindow(false)
+end
+
+-- The dialog opens from a timer, not from inside the link click. The key is
+-- held by name too, so a list that changed meanwhile is never edited blind.
+local ask = nil             -- { tab, i, name, what }
+
+local function AskFor(tab, i, what)
+  if Sync() then RedrawIfOpen() return end
+  tab, i = TabFromWord(tab), tonumber(i)
+  local k = tab and i and keys[tab][i]
+  if not k then return end
+  ask = { tab = tab, i = i, name = k.name, what = what }
+  DoAfterSpecial(0.1, "KW_Ask()", sendto.script)
+end
+
+function KW_EditRoom(tab, i) AskFor(tab, i, "room") end
+function KW_EditMob(tab, i) AskFor(tab, i, "mob") end
+
+function KW_Ask()
+  local a = ask
+  ask = nil
+  local k = a and keys[a.tab][a.i]
+  if not k then return end
+  local msg, old
+  if a.what == "room" then
+    msg = "Room number for " .. k.name .. "\n(or: here, area, clear)"
+    old = k.room and tostring(k.room) or ""
+  else
+    msg = "qw keyword for " .. k.name .. "\n(or: none = no qw, auto = guess)"
+    old = k.mob or MobKeyword(k) or ""
+  end
+  local v = utils.inputbox(msg, "Keycheck", old)
+  if not v then return end
+  v = v:gsub("^%s+", ""):gsub("%s+$", "")
+  if v == "" or v == old then return end
+  Sync()
+  local now = keys[a.tab][a.i]
+  if not now or now.name ~= a.name then
+    KeyNote("The key list changed, nothing edited. Try again.", CLR_WARN)
+    RedrawIfOpen()
+    return
+  end
+  local num = tostring(KeyNum(a.tab, a.i))
+  if a.what == "room" then
+    KeyRoomCmd("", "", { num .. " " .. v })
+  else
+    KeyMobCmd("", "", { num, v })
+  end
+end
+
+function KW_Here(tab, i)
+  if Sync() then RedrawIfOpen() return end
+  tab, i = TabFromWord(tab), tonumber(i)
+  if not (tab and i and keys[tab][i]) then return end
+  KeyRoomCmd("", "", { KeyNum(tab, i) .. " here" })
 end
 
 -- ---------------- captures ----------------
@@ -2197,7 +2468,16 @@ function KR_Loot(name, line, wildcards)
   from = from:gsub("^the .-corpse of ", ""):gsub("^corpse of ", "")
   if name == "KR_Steal" then from = from .. " (steal)" end
   if from == "" then from = rec.rname end
-  table.insert(rec.loot, { item = item, from = from })
+  -- who it came from, for [go]'s qw: a mob keyword, "none" for a shop
+  local mob = nil
+  local raw = (wildcards[2] or ""):lower()
+  if name == "KR_Buy" then
+    mob = "none"
+  elseif name == "KR_Steal" or name == "KR_Gives" or name == "KR_GivesTo"
+      or name == "KR_Receive" or (name == "KR_Get" and raw:find("corpse of ", 1, true)) then
+    mob = GuessKeyword(from)
+  end
+  table.insert(rec.loot, { item = item, from = from, mob = mob })
   rec.offered = nil           -- new loot: start the check over
   rec.settle = rec.settle + 1
   DoAfterSpecial(REC_SETTLE, "KR_Verify(" .. rec.gen .. "," .. rec.settle .. ")", sendto.script)
@@ -2243,7 +2523,7 @@ end
 -- Add or update one looted key on rec.tab. The same key (same name, same
 -- area, see SameKey) gets its room set, preferring the entry with the same
 -- source; anything else is a new key at the end of that tab.
-local function RecordKey(item, from)
+local function RecordKey(item, from, mob)
   local want = CleanName(item)
   -- look on the recording tab first, then the other one: a key you moved
   -- with [move] is updated where it is, not added twice
@@ -2264,10 +2544,11 @@ local function RecordKey(item, from)
   if hit then
     k, idx, new = list[hit], hit, false
     k.room, k.rough = rec.uid, nil
+    if not k.mob and CleanName(k.from) == CleanName(from) then k.mob = mob end
     -- keep an area label the user already has (short names like "BL")
     if rec.area ~= "" and (k.area or "") == "" then k.area = rec.area end
   else
-    k = { name = item, from = from, area = rec.area, room = rec.uid, cmd = DefaultCmd(item) }
+    k = { name = item, from = from, area = rec.area, room = rec.uid, cmd = DefaultCmd(item), mob = mob }
     list[#list + 1] = k
     idx, new = #list, true
   end
@@ -2328,7 +2609,7 @@ local function FinishRecord()
     if not done[n] then
       done[n] = true
       if on_ring[n] then
-        local idx, new, wander, ktab = RecordKey(L.item, L.from)
+        local idx, new, wander, ktab = RecordKey(L.item, L.from, L.mob)
         got[#got + 1] = { item = L.item, from = L.from, idx = idx, new = new, wander = wander, tab = ktab }
       else
         notkey[#notkey + 1] = L.item
@@ -2427,7 +2708,7 @@ end
 -- Manual keycheck alias: open the tab for your level.
 function ManualKeyCheck(name, line, wildcards)
   Sync()
-  cur_tab = TabForLevel()
+  cur_tab, edit_view = TabForLevel(), false
   manual_check = true
   last_warn = os.time()        -- keycheck shows the warning itself
   StartKeyringCapture("check")
