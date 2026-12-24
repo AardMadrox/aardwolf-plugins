@@ -14,7 +14,7 @@
    purpose="Aardwolf Character Development Tracking (Rewrite of SharpTracker)"
    save_state="y"   
    requires="4.70"
-   version="3.6"
+   version="3.7"
    >
 <description trim="n">
 		<![CDATA[
@@ -43,7 +43,7 @@ THIRD PARTY PLUGIN WITH LOCAL PATCHES. This is Nokfah's DullTracker (a
   single digit: 2.8, 2.9, then 3.0 - never 2.10, which reads as 2.1).
   The exception is a comment-only change: leave the version alone then,
   so mpm offers nobody a pointless reinstall that resets their saved
-  state. The version history is 2.1, 2.5, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6 - all local.
+  state. The version history is 2.1, 2.5, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7 - all local.
 
 WHAT IT DOES
   Aardwolf character development tracking: campaigns, quests, global
@@ -273,6 +273,9 @@ THE LOCAL PATCHES, in the order they appear
   11. v3.6: bonus qp (qp_q_bonus, was qp_bonus) is pooled into quest qp, so the
      info bar has no separate "bonus" entry. OnPluginInstall moves figures
      saved under the old name into quest qp.
+
+  12. v3.7: the DBL report's train figure leaves out epic trains (tr.epic).
+     Session and total train figures still include them.
 
 THE XPR FIGURES, which are easy to get wrong
   XPR is SECONDS PER 1000 EXP, so LOWER is faster.
@@ -928,7 +931,7 @@ WHEN EDITING
 	-- client package uses both 18 and 19 - and because after `dull reload` the banner is the
 	-- only way to tell which build actually loaded. KEEP IT IN STEP WITH version= at the
 	-- top of this file.
-	local VERSION = "3.6"
+	local VERSION = "3.7"
 	
 	local defaultSettings = {
 		channel = "default",
@@ -1302,7 +1305,11 @@ WHEN EDITING
 				local minutes = tonumber(timers["dbl"].last) / 60.0
 				local gold = SumField(doubleData["gold"])
 				local xp = SumField(doubleData["xp"])
+				-- LOCAL PATCH (v3.7): epic trains (tr.epic) are not double-exp trains
 				local tr = SumField(doubleData["tr"])
+				if (type(doubleData["tr"]) == "table" and doubleData["tr"]["epic"] ~= nil) then
+					tr = tr - SumField(doubleData["tr"]["epic"])
+				end
 				local lvl = 0
 				local pup = 0
 				if (doubleData["count"] ~= nil) then
