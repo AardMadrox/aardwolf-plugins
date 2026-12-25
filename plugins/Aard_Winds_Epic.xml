@@ -349,11 +349,7 @@ require "commas"
 dofile(GetInfo(56)..GetInfo(60).."aardwolf_colors.lua")
 
 function init_winds()
-	if leader then
-		if not dont_rename then
-			Send("group rename @Y[@x075Winds of Fate@Y]")
-		end
-	end
+	-- Group rename on entering Winds removed (Eric never leads the epic).
 	side = 1
 	player = ""
 	word = ""
@@ -857,6 +853,8 @@ function player_says(name, line, args)
 end
 
 function rename_group()
+	-- Group renaming disabled (Eric never leads the epic).
+	do return end
 	if not leader then
 		return
 	end
@@ -973,7 +971,7 @@ function say_result(name, line, args)
 								local nxt = side_result(side)
 								local w = string.match(nxt, "^%s*say%s+(.+)$") or nxt
 								if w ~= "" then
-									Send("gt "..player.." say "..w)
+									Send("gt @Y"..player.." say "..w.."$C")
 								end
 							end
 						end
