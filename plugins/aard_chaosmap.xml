@@ -1,0 +1,1461 @@
+<?xml version="1.0" encoding="iso-8859-1"?>
+<!DOCTYPE muclient>
+
+<muclient>
+<plugin
+   name="Aardwolf_Chaos_Map"
+   author="Sath"
+   id="e0af121daa3a4bf98f697854"
+   language="Lua"
+   purpose="Tracks your chaos portals and their landing locations. (chaosmap help)"
+   save_state="y"
+   date_written="2023-04-17 11:00:00"
+   requires="2.0"
+   version="1.022"
+   >
+<description trim="y">
+<![CDATA[
+]]>
+</description>
+</plugin>
+<include name="constants.lua"/>
+<timers>
+    <timer
+        name="config_timer"
+        script="config_timer"
+        enabled="y"
+        second="1"
+    />
+</timers>
+
+<aliases>
+    <alias
+        match="^chaosmap(?: .*)?$"
+        regexp="y"
+        enabled="y"
+        sequence="999"
+        script="help_alias"
+    />
+    <alias
+	   match="^chaosmap help(?: ([a-zA-Z]+))?$"
+       regexp="y"
+       enabled="y"
+	   script="help_alias"
+	   sequence="100"
+	/>
+    <alias
+	   match="chaosmap db"
+       enabled="y"
+	   script="db_alias"
+	   sequence="100"
+	/>
+    <alias
+	   match="^chaosmap list(?: (nomapper))?(?: (mostused))?(?: ([a-zA-Z]+)| (\d+))?$"
+       regexp="y"
+       enabled="y"
+	   script="list_alias"
+	   sequence="100"
+	/>
+    <alias
+        match="^chaosmap delete (.+)$"
+        regexp="y"
+        enabled="y"
+        sequence="100"
+        script="delete_alias"
+    />
+    <alias
+        match="^chaosmap deleteall(?: (confirm))?$"
+        regexp="y"
+        enabled="y"
+        sequence="100"
+        script="deleteall_alias"
+    />
+    <alias
+	   match="chaosmap inventory"
+       enabled="y"
+	   script="inventory_alias"
+	   sequence="100"
+	/>
+    <alias
+	   match="chaosmap next"
+       enabled="y"
+	   script="next_alias"
+	   sequence="100"
+	/>
+    <alias
+	   match="chaosmap all"
+       enabled="y"
+	   script="all_alias"
+	   sequence="100"
+	/>
+    <alias
+	   match="chaosmap cancel"
+       enabled="y"
+	   script="cancel_all"
+	   sequence="100"
+	/>
+    <alias
+	   match="chaosmap matchbylanding"
+       enabled="y"
+	   script="matchbylanding_alias"
+	   sequence="100"
+	/>
+    <alias
+	   match="chaosmap reload"
+       enabled="y"
+	   script="reload_plugin"
+	   sequence="100"
+	/>
+    <alias
+	   match="chaosmap update check"
+       enabled="y"
+	   script="update_check_alias"
+	   sequence="100"
+	/>
+    <alias
+	   match="chaosmap update install"
+       enabled="y"
+	   script="update_install_alias"
+	   sequence="100"
+	/>
+    <alias
+        match="^chaosmap gq(?: (start|end))?$"
+        regexp="y"
+        enabled="y"
+        sequence="100"
+        script="gq_alias"
+    />
+</aliases>
+
+<triggers>
+    <trigger
+        enabled="y"
+        match="You will no longer see inventory update tags."
+        sequence="100"
+        script="invmon_off"
+    />
+    <trigger
+        enabled="y"
+        match="You will no longer echo commands."
+        sequence="100"
+        script="echocommands_off"
+    />
+    <trigger
+        name="equip_portal"
+        enabled="y"
+        match="You equip * as a portal."
+        sequence="100"
+        script="equip_item"
+    />
+    <trigger
+        enabled="y"
+        match="You entered: *"
+        sequence="90"
+        keep_evaluating="y"
+        omit_from_output="y"
+    />
+    <trigger
+        enabled="y"
+        match="You entered: wear *"
+        sequence="100"
+        script="entered_wear"
+    />
+    <trigger
+        enabled="y"
+        match="^You cannot use (.*)\; it belongs to ([a-zA-Z]{3,12})\.$"
+        regexp="y"
+        sequence="100"
+        script="wear_owned"
+    />
+    <trigger
+        name="wear_resolved"
+        enabled="n"
+        match="*"
+        sequence="200"
+        script="wear_resolved"
+    />
+    <trigger
+        name="equip_hold"
+        enabled="y"
+        match="You hold * in your hand."
+        sequence="100"
+    />
+    <trigger
+        enabled="y"
+        match="^{invmon}(1?\d),(\d+),(-1|\d+),(-1|\d+)$"
+        regexp="y"
+        omit_from_output="y"
+        sequence="100"
+        script="invmon_item"
+    />
+    <trigger
+        enabled="y"
+        match="^{invitem}\d+,[A-Z]*,[^,]*,-?\d+,-?\d+,-?\d+,-?\d+,-?\d+$"
+        regexp="y"
+        omit_from_output="y"
+        sequence="100"
+    />
+    <trigger
+        name="invmon_failed"
+        enabled="n"
+        match="*"
+        sequence="200"
+        script="invmon_failed"
+    />
+    <trigger
+        enabled="y"
+        match="WHOOOOOOOOOOOOSH!"
+        sequence="100"
+        script="enter_portal"
+    />
+    <trigger
+        name="invdata_header"
+        enabled="n"
+        match="{invdata}"
+        omit_from_output="y"
+        sequence="100"
+        script="invdata_header"
+    />
+    <trigger
+        group="invdata_body"
+        enabled="n"
+        match="^(\d+),([A-Z]*),([^,]+),(\d+),(\d+),([01]),(-1|\d+),(-1|\d+)$"
+        regexp="y"
+        omit_from_output="y"
+        sequence="100"
+        script="invdata_item"
+    />
+    <trigger
+        group="invdata_body"
+        enabled="n"
+        match="{/invdata}"
+        omit_from_output="y"
+        sequence="100"
+        script="invdata_footer"
+    />
+    <trigger
+        name="eqdata_header"
+        enabled="n"
+        match="{eqdata}"
+        omit_from_output="y"
+        sequence="100"
+        script="eqdata_header"
+    />
+    <trigger
+        group="eqdata_body"
+        enabled="n"
+        match="^(\d+),([A-Z]*),([^,]+),(\d+),(\d+),([01]),(-1|\d+),(-1|\d+)$"
+        regexp="y"
+        omit_from_output="y"
+        sequence="100"
+        script="eqdata_item"
+    />
+    <trigger
+        group="eqdata_body"
+        enabled="n"
+        match="{/eqdata}"
+        omit_from_output="y"
+        sequence="100"
+        script="eqdata_footer"
+    />
+    <trigger
+        name="invdata_container_header"
+        enabled="n"
+        match="^{invdata (\d+)}$"
+        regexp="y"
+        omit_from_output="y"
+        sequence="100"
+        script="invdata_container_header"
+    />
+    <trigger
+        group="invdata_container_body"
+        enabled="n"
+        match="^(\d+),([A-Z]*),([^,]+),(\d+),(\d+),([01]),(-1|\d+),(-1|\d+)$"
+        regexp="y"
+        omit_from_output="y"
+        sequence="100"
+        script="invdata_container_item"
+    />
+    <trigger
+        group="invdata_container_body"
+        enabled="n"
+        match="{/invdata}"
+        omit_from_output="y"
+        sequence="100"
+        script="invdata_container_footer"
+    />
+    
+</triggers>
+
+<script>
+<![CDATA[
+
+require("wait")
+require("async")
+json = require("json")
+require("gmcphelper")
+require("aardwolf_colors")
+require("tprint")
+local have_themed = pcall(require, "themed_miniwindows")
+
+----------------------- Help File Code -----------------------
+local help_topics = {
+    [""] = {
+        "Commands:",
+        {"chaosmap help",                  "Display this help file."},
+        {"chaosmap inventory",             "Locate all chaos portals in your inventory."},
+        {"chaosmap next",                  "Use an untracked chaos portal to start tracking it."},
+        {"chaosmap all",                   "Use all untracked chaos portals until you get aggroed."},
+        {"chaosmap cancel",                "Cancel 'chaosmap all'."},
+        {"chaosmap list [nomapper] [mostused] [<search term>]",       "Open the chaos portal window ([x] deletes)."},
+        {"chaosmap delete <id> [<id> ...]", "Delete one or more portals: chaosmap delete keyword1 keyword2 etc. (ID or Item ID)."},
+        {"chaosmap deleteall [confirm]",   "Delete your entire chaos portal tracking database."},
+        {"chaosmap db",                    "Reload mapper portals from the mapper database."},
+        {"chaosmap matchbylanding",        "Toggles matching mapper portals by landing room."},
+        {"chaosmap gq start|end",          "Disable/re-enable non-golden chaos portals."},
+		{"chaosmap reload",                "Reloads the plugin."},
+		{"chaosmap update check|install",  "Checks/installs the most recent version."},
+    },
+}
+
+
+function help_alias(name, line, wc)
+    local topic = wc[1]
+    if not help_topics[topic] then
+        topic = ""
+    end
+    
+    local help_lines = help_topics[topic]
+
+    ColourNote("blue", "", "============================================================")
+	ColourNote("white", "", plugin_prefix .. " Help")
+	for _,line in ipairs(help_lines) do
+        if type(line) == "string" then
+            ColourNote("silver", "", Trim(line))
+        else
+            if line[3] == "link" then
+                Hyperlink(line[1], line[1], line[1], "yellow", "", false)
+                ColourTell("yellow", "", string.format("%" .. 33 - string.len(line[1]) .. "s", ""))
+            else
+                ColourTell("yellow", "", string.format("%-33s", line[1]))
+            end
+            if string.len(line[1]) >= 32 then
+                Note()
+                ColourTell("silver", "", string.format("%33s", ""))
+            end
+            ColourTell("silver", "", line[2])
+            Note()
+        end
+	end
+    ColourNote("blue", "", "============================================================")
+end
+
+----------------------- Plugin Callbacks -----------------------
+function OnPluginInstall()
+    read_db_portals()
+    chaos_portals = json.decode(GetVariable("chaos_portals") or "{}")
+    zone_ids = json.decode(GetVariable("zone_ids") or "{}")
+    temp_lock = json.decode(GetVariable("temp_lock") or "{}")
+    backup_lock = json.decode(GetVariable("backup_lock") or "{}")
+    portal_locations = json.decode(GetVariable("portal_locations") or "{}")
+    
+    if IsConnected() then
+        OnPluginConnect()
+    end
+
+    ColourNote("white", "", plugin_prefix .. " Installed v" .. GetPluginInfo(GetPluginID(), 19) .. ". Use 'chaosmap help' for help.")
+end
+
+function OnPluginConnect()
+    config_timer()
+end
+
+function config_timer()
+    if not IsConnected() then
+        return
+    end
+
+    local state = gmcp("char.status.state")
+    if state == "3" or state == "8" or state == "9" or state == "11" or state == "12" then
+        if not GetVariable("sent_invmon") then
+            ColourNote("white", "", "[ChaosMap] Turning invmon on to be able to track portals.")
+            Send("invmon on")
+            SetVariable("sent_invmon", "true")
+        end
+        
+        if not GetVariable("sent_echocommands") then
+            ColourNote("white", "", "[ChaosMap] Turning echocommands on to be able to track portals.")
+            Send("config echocommands on")
+            SetVariable("sent_echocommands", "true")
+        end
+        
+        EnableTimer("config_timer", false)
+    end
+end
+
+function enable_config_timer()
+    EnableTimer("config_timer", true)
+    config_timer()
+end
+
+function invmon_off()
+    ColourNote("red", "", "[ChaosMap] WARNING: invmon is required to track portals.")
+    DeleteVariable("sent_invmon")
+    enable_config_timer()
+end
+
+function echocommands_off()
+    ColourNote("red", "", "[ChaosMap] WARNING: echocommands is required to track portals.")
+    DeleteVariable("sent_echocommands")
+    enable_config_timer()
+end
+
+GMCPPluginId = "3e7dedbe37e44942dd46d264"
+function OnPluginBroadcast(msg, id, name, text)
+    if id == GMCPPluginId then
+        if text == "room.info" then
+            handle_gmcp_room_info()
+        elseif text == "char.status" then
+            if do_all and gmcp("char.status.state") ~= "3" then
+                cancel_all()
+            end
+        end
+    end
+end
+
+----------------------- Plugin Code -----------------------
+-- Converts a query result to an iterator
+function dbrows(db, query)
+   iter,vm,i = db:nrows(query)
+   local function itwrap(vm, i)
+      retval = iter(vm, i)
+      if not retval then
+         return nil
+      end
+      return retval
+   end
+   return itwrap,vm,i
+end
+
+function read_db_portals()
+    local db = assert(sqlite3.open(GetInfo (66) .. "Aardwolf.db"))
+    db_portals = {}
+    local count = 0
+    
+    for row in dbrows(db, 'SELECT * FROM exits WHERE fromuid="*"') do
+        table.insert(db_portals, {
+            dest = row.touid,
+            cmd = row.dir,
+            lock = tonumber(row.level) or 0,
+        })
+	end
+    db:close()
+end
+
+function db_alias()
+    local portals = read_db_portals()
+    
+    ColourNote("white", "", "[ChaosMap] Loaded " .. #db_portals .. " portals from Aardwolf.db.")
+end
+
+ActionRemoved = "1"
+ActionWorn = "2"
+
+WearLocHold = "26"
+WearLocPortal = "31"
+
+function equip_item(name, line, wc)
+    current_equip_action = name
+    current_equip_name = wc[1]
+    
+    EnableTrigger("invmon_failed", true)
+end
+
+function entered_wear(name, line, wc)
+    current_wear_arg = wc[1]
+    EnableTrigger("wear_resolved", true)
+end
+
+function wear_owned(name, line, wc)
+    local item_name = wc[1]
+    local ownedby = wc[2]
+
+    if item_name == ChaosName or item_name == GoldenName and tonumber(current_wear_arg) then
+        if not chaos_portals[current_wear_arg] then
+            chaos_portals[current_wear_arg] = {}
+        end
+
+        chaos_portals[current_wear_arg].ownedby = ownedby
+
+        ColourNote("yellow", "", "[ChaosMap] Marking portal id " .. current_wear_arg .. " owned by " .. ownedby)
+        SetVariable("chaos_portals", json.encode(chaos_portals))
+    end
+
+    current_wear_arg = nil
+    EnableTrigger("wear_resolved", false)
+end
+    
+function wear_resolved()
+    current_wear_arg = nil
+    EnableTrigger("wear_resolved", false)
+end
+
+function invmon_item(name, line, wc)
+    local action = wc[1]
+    local objectid = wc[2]
+    local containerid = wc[3]
+    local wearloc = wc[4]
+    
+    if action == ActionWorn and (wearloc == WearLocHold or wearloc == WearLocPortal) then
+        if wearloc == WearLocHold then
+            SetVariable("hold_id", objectid)
+            if current_equip_action == "equip_hold" and current_equip_name then
+                SetVariable("hold_name", current_equip_name)
+            else
+                DeleteVariable("hold_name")
+            end
+        elseif wearloc == WearLocPortal then
+            SetVariable("portal_id", objectid)
+            if current_equip_action == "equip_portal" and current_equip_name then
+                SetVariable("portal_name", current_equip_name)
+            else
+                DeleteVariable("portal_name")
+            end
+        end
+    elseif action == ActionRemoved and (wearloc == WearLocHold or wearloc == WearLocPortal) then
+        if wearloc == WearLocHold then
+            DeleteVariable("hold_id")
+            DeleteVariable("hold_name")
+        elseif wearloc == WearLocPortal then
+            DeleteVariable("portal_id")
+            DeleteVariable("portal_name")
+        end
+    end
+    
+    current_equip_action = nil
+    current_equip_name = nil
+    
+    EnableTrigger("invmon_failed", false)
+end
+
+function invmon_failed()
+    current_equip_action = nil
+    current_equip_name = nil
+    
+    EnableTrigger("invmon_failed", false)
+end
+
+ChaosName = "a bright pulsating chaos portal"
+GoldenName = "a golden chaos portal"
+
+function enter_portal()
+    local portal_name, portal_id, portal_wearloc
+    if GetVariable("portal_name") == ChaosName or GetVariable("portal_name") == GoldenName then
+        portal_name = GetVariable("portal_name")
+        portal_id = GetVariable("portal_id")
+        portal_wearloc = WearLocPortal
+    elseif GetVariable("hold_name") == ChaosName or GetVariable("hold_name") == GoldenName then
+        portal_name = GetVariable("hold_name")
+        portal_id = GetVariable("hold_id")
+        portal_wearloc = WearLocHold
+    end
+    
+    if portal_id then
+        current_portal = {
+            name = portal_name,
+            id = portal_id,
+            wearloc = portal_wearloc
+        }
+    else
+        current_portal = nil
+    end
+end
+
+function handle_gmcp_room_info()
+    local portal = current_portal
+    current_portal = nil
+    
+    if not portal then
+        return
+    end
+
+    local room = gmcp("room.info")
+    if not room then
+        return
+    end
+
+    if not chaos_portals[portal.id] or chaos_portals[portal.id].ownedby then
+        local golden = false
+        if portal.name == "a golden chaos portal" then
+            golden = true
+        end
+    
+        local portal_id = get_zone_id(room.zone)
+        local room_id = get_room_id(room)
+        chaos_portals[portal.id] = {
+            id = portal_id,
+            dest = room_id,
+            dest_name = room.name,
+            dest_zone = room.zone,
+            golden = golden,
+            uses = 1,
+        }
+        
+        SetVariable("chaos_portals", json.encode(chaos_portals))
+        
+        ColourTell("white", "", "[ChaosMap] Tracking new chaos portal ")
+        ColourTell("yellow", "", portal_id)
+        ColourTell("white", "", " (item id=")
+        ColourTell("yellow", "", portal.id)
+        ColourTell("white", "", ", dest=")
+        ColourTell("yellow", "", room_id)
+        if golden then
+            ColourTell("white", "", ", ")
+            ColourTell("yellow", "", "golden")
+        end
+        ColourTell("white", "", ")")
+        Note()
+        CM_Redraw()
+    elseif chaos_portals[portal.id] then
+        chaos_portals[portal.id].uses = (chaos_portals[portal.id].uses or 0) + 1
+        SetVariable("chaos_portals", json.encode(chaos_portals))
+    end
+    
+    if do_all then
+        if gmcp("char.status.state") == "3" then
+            use_next()
+        else
+            cancel_all()
+        end
+    end
+end
+
+function get_zone_id(zone)
+    local id = (zone_ids[zone] or 0) + 1
+    zone_ids[zone] = id
+    
+    SetVariable("zone_ids", json.encode(zone_ids))
+    
+    return zone .. id
+end
+
+function get_room_id(room)
+    if room.num ~= "-1" then
+        return room.num
+    end
+    
+    return "nomap_" .. room.name .. "_" .. room.zone
+end
+
+----------------------- Portal List Window -----------------------
+local KEYCHECK_ID = "6b65797761726e696e673031"
+local KEYCHECK_WIN = "Keycheck_keyring"
+local WIN_ID = "chaosmap_list"
+local WIN_FONT = "Consolas"
+local WIN_FONT_SIZE = 13
+
+local CLR_TAG  = "#875FFF"
+local CLR_NAME = "#00D7FF"
+local CLR_MSG  = "#FFFFFF"
+local CLR_HI   = "#00FF87"
+local CLR_WARN = "#FFAF00"
+local CLR_MISS = "#FF0000"
+local CLR_GOLD = "#FFFF00"
+
+local win = nil
+local filter = {}              -- arguments of the last 'chaosmap list'
+local pending = nil            -- { what = <item id> or "unmapped", gen = n }
+local pending_gen = 0
+
+-- The "Mapper?" column for one tracked portal.
+local function mapper_status(item_id, data)
+    local status = "No"
+    for _, mapper_data in ipairs(db_portals) do
+        if string.find(mapper_data.cmd, item_id, 1, true) or GetVariable("matchbylanding") ~= "false" and mapper_data.dest == data.dest then
+            if mapper_data.dest == (data.dest or "-1") then
+                status = "Mapped!"
+            elseif string.len(mapper_data.dest) > 5 then
+                status = "Mapped to nomap"
+            else
+                status = "Mapped to #" .. mapper_data.dest
+            end
+        end
+    end
+    return status
+end
+
+local function unmapped_ids()
+    local ids = {}
+    for item_id, data in pairs(chaos_portals) do
+        if mapper_status(item_id, data) == "No" then
+            table.insert(ids, item_id)
+        end
+    end
+    return ids
+end
+
+-- Sorted and filtered rows for the current filter.
+local function build_rows()
+    local rows = {}
+    for item_id, data in pairs(chaos_portals) do
+        table.insert(rows, { id = item_id, data = data, mapper = mapper_status(item_id, data) })
+    end
+    table.sort(rows, function (a, b)
+        if filter.mostused and (a.data.uses or 0) ~= (b.data.uses or 0) then
+            return (a.data.uses or 0) < (b.data.uses or 0)
+        end
+        return (a.data.id or "") < (b.data.id or "")
+    end)
+
+    local shown = {}
+    for _, row in ipairs(rows) do
+        local data = row.data
+        local disp = true
+        if filter.nomapper and row.mapper ~= "No" then
+            disp = false
+        end
+        if filter.search and not string.find(string.lower(data.id or ""), filter.search, 1, true) and not string.find(string.lower(data.dest_name or ""), filter.search, 1, true) and not string.find(string.lower(data.ownedby or ""), filter.search, 1, true) then
+            disp = false
+        end
+        if filter.number and row.id ~= filter.number and data.dest ~= filter.number then
+            disp = false
+        end
+        if disp then table.insert(shown, row) end
+    end
+    return shown, #rows
+end
+
+local function untracked_text()
+    local count, golden = 0, 0
+    for id, data in pairs(portal_locations) do
+        if not chaos_portals[id] then
+            count = count + 1
+            if data.golden then golden = golden + 1 end
+        end
+    end
+    local text = "You have " .. count .. " untracked chaos portal" .. (count == 1 and "" or "s")
+    if golden > 0 then
+        text = text .. ", " .. golden .. " of which " .. (golden == 1 and "is" or "are") .. " golden"
+    end
+    return text .. "."
+end
+
+local function row_text(n, row)
+    local data = row.data
+    local marker = data.golden and "*" or ""
+    if data.ownedby then
+        return string.format("%3d. %14s%1s: %11s #%-5.5s %-27.27s %s",
+            n, data.id or "", marker, row.id, data.dest or "", "Owned by: " .. data.ownedby, row.mapper)
+    end
+    return string.format("%3d. %14s%1s: %11s #%-5.5s %-20.20s %6.6s %s",
+        n, data.id or "", marker, row.id, data.dest or "", data.dest_name or "", add_commas(data.uses or "-"), row.mapper)
+end
+
+local function row_colour(data)
+    if data.ownedby then return CLR_WARN end
+    return data.golden and CLR_GOLD or CLR_MSG
+end
+
+local HEADER = string.format("%3s  %14s   %11s  %-5.5s  %-20.20s %6s %s",
+    "", "ID", "Item ID", "Dest", "Room Name", "Uses", "Mapper?")
+
+-- One line of style runs plus its hyperlinks (positions count visible text).
+local function add_line(segs)
+    local styles, links, pos = {}, {}, 1
+    for _, seg in ipairs(segs) do
+        if seg.text ~= "" then
+            table.insert(styles, { text = seg.text, textcolour = ColourNameToRGB(seg.colour or CLR_MSG) })
+            if seg.code then
+                table.insert(links, { start = pos, stop = pos + #seg.text - 1, text = seg.code, label = seg.tip })
+            end
+            pos = pos + #seg.text
+        end
+    end
+    win:add_text(styles, false, links)
+end
+
+local function ensure_win()
+    if not have_themed then return false end
+    if win and not (ThemedWindowClass.window_map and ThemedWindowClass.window_map[WIN_ID]) then
+        win = nil
+        pcall(WindowDelete, WIN_ID)
+    end
+    if win then return true end
+
+    local ok, w = pcall(ThemedTextWindow,
+        WIN_ID,
+        0, 0, 700, 600,
+        "Chaos Portals", "center",
+        true,            -- close button
+        false,           -- resizeable
+        true,            -- scrollable
+        false, false, false,
+        false,           -- autowrap: rows are laid out in columns
+        WIN_FONT, WIN_FONT_SIZE,
+        WIN_FONT, WIN_FONT_SIZE,
+        2000,            -- max lines
+        nil, true, false, nil, "Close")
+    if not ok or not w then
+        have_themed = false
+        return false
+    end
+    win = w
+    pcall(function()
+        local tr = win.textrect
+        WindowFont(tr.window, tr.font, WIN_FONT, WIN_FONT_SIZE, true, false, false, false, 0)
+        tr.font_height = WindowFontInfo(tr.window, tr.font, 1)
+        tr:setLineSpacing(tr.line_spacing)
+    end)
+    local prior = win.do_on_delete
+    win.do_on_delete = function(self)
+        if prior then prior(self) end
+        if win == self then
+            win = nil
+            pending = nil
+        end
+    end
+    return true
+end
+
+-- Where the Keycheck window is, or was last left.
+local function keycheck_position()
+    local x = tonumber(WindowInfo(KEYCHECK_WIN, 1)) or tonumber(GetPluginVariable(KEYCHECK_ID, "mw_" .. KEYCHECK_WIN .. "_windowx"))
+    local y = tonumber(WindowInfo(KEYCHECK_WIN, 2)) or tonumber(GetPluginVariable(KEYCHECK_ID, "mw_" .. KEYCHECK_WIN .. "_windowy"))
+    return x or 0, y or 0
+end
+
+-- reposition: true for 'chaosmap list'; redraws stay put and keep the scroll.
+local function show_window(reposition)
+    local rows, total = build_rows()
+    local scroll = 1
+    if not reposition and win and win.textrect then
+        scroll = tonumber(win.textrect.display_start_line) or 1
+    end
+    local is_new = not win
+    if not ensure_win() then return false end
+    win:clear(false)
+
+    local unmapped = #unmapped_ids()
+    local reload = { text = "[ Reload ]", colour = CLR_NAME, code = "CM_Reload()",
+                     tip = "chaosmap reload" }
+    if pending and pending.what == "unmapped" then
+        add_line { { text = " " }, reload, { text = "   " },
+            { text = "[ sure? ]", colour = CLR_MISS, code = "CM_DeleteUnmapped()",
+              tip = "Click again to delete all " .. unmapped .. " unmapped portals" } }
+    else
+        add_line { { text = " " }, reload, { text = "   " },
+            { text = "[ Delete All Unmapped ]", colour = CLR_WARN, code = "CM_DeleteUnmapped()",
+              tip = "Delete every portal whose Mapper? column says No (asks once more)" },
+            { text = "  " .. unmapped .. " unmapped", colour = CLR_TAG } }
+    end
+    add_line { { text = " " } }
+
+    if total == 0 then
+        add_line { { text = " No chaos portals being tracked." } }
+    elseif #rows == 0 then
+        add_line { { text = " No tracked portals match that filter." } }
+    else
+        add_line { { text = " Tracked chaos portals: " .. #rows .. " of " .. total .. "  (*=golden)", colour = CLR_NAME } }
+        add_line { { text = "        " .. HEADER, colour = CLR_TAG } }
+        for n, row in ipairs(rows) do
+            local code = string.format("CM_Delete(%q)", row.id)
+            local label = row.data.id or row.id
+            local button
+            if pending and pending.what == row.id then
+                button = { text = "[sure?]", colour = CLR_MISS, code = code, tip = "Click again to delete " .. label }
+            else
+                button = { text = "[x]", colour = CLR_MISS, code = code, tip = "Delete " .. label .. " (asks once more)" }
+            end
+            add_line {
+                { text = " " },
+                button,
+                { text = string.rep(" ", 8 - #button.text) },
+                { text = row_text(n, row), colour = row_colour(row.data) },
+            }
+        end
+    end
+    add_line { { text = " " } }
+    add_line { { text = " " .. untracked_text(), colour = CLR_HI } }
+
+    pcall(function() win:fit_contents(2000, 400) end)
+    pcall(function() win:set_scroll(scroll) end)
+    if reposition or is_new then
+        local x, y = keycheck_position()
+        WindowPosition(WIN_ID, x, y, miniwin.pos_top_left, miniwin.create_absolute_location)
+    end
+    win:draw()
+    win:show()
+    pcall(WindowSetZOrder, WIN_ID, 99999)
+    pcall(Repaint)
+    return true
+end
+
+local function redraw_if_open()
+    if win then show_window(false) end
+end
+
+-- First click arms [sure?] for 5 seconds; true on the second click.
+local function confirmed(what)
+    if pending and pending.what == what then
+        pending = nil
+        return true
+    end
+    pending_gen = pending_gen + 1
+    pending = { what = what, gen = pending_gen }
+    DoAfterSpecial(5, "CM_Expire(" .. pending_gen .. ")", sendto.script)
+    redraw_if_open()
+    return false
+end
+
+-- [ Reload ] click
+function CM_Reload()
+    Execute("chaosmap reload")
+end
+
+function CM_Redraw()
+    redraw_if_open()
+end
+
+function CM_Expire(gen)
+    if pending and pending.gen == tonumber(gen) then
+        pending = nil
+        redraw_if_open()
+    end
+end
+
+-- Output window version, used if themed_miniwindows will not load.
+local function list_notes()
+    local rows, total = build_rows()
+    ColourNote("white", "", "[ChaosMap] Tracked chaos portals: (*=golden)")
+    if total == 0 then
+        ColourNote("silver", "", "  No chaos portals being tracked.")
+    else
+        ColourNote("white", "", " " .. HEADER)
+        for n, row in ipairs(rows) do
+            local color = row.data.ownedby and "orange" or (row.data.golden and "yellow" or "silver")
+            ColourNote(color, "", " " .. row_text(n, row))
+        end
+    end
+    ColourNote("silver", "", "  " .. untracked_text())
+end
+
+function list_alias(name, line, wc)
+    filter = {
+        nomapper = wc[1] == "nomapper",
+        mostused = wc[2] == "mostused",
+        search = wc[3] and wc[3] ~= "" and string.lower(wc[3]) or nil,
+        number = wc[4] and wc[4] ~= "" and wc[4] or nil,
+    }
+    pending = nil
+    read_db_portals()
+    if not show_window(true) then
+        list_notes()
+    end
+end
+
+----------------------- Deleting -----------------------
+-- Delete one portal by its item id (the chaos_portals key). Does not save.
+local function remove_portal(id)
+    local data = chaos_portals[id]
+    ColourNote("yellow", "", "[ChaosMap] Deleted portal " .. (data.id or id) .. " (id=" .. id .. ", dest=" .. (data.dest or "") .. ")")
+    chaos_portals[id] = nil
+
+    for _, db_portal in ipairs(db_portals) do
+        if string.find(db_portal.cmd, id, 1, true) or GetVariable("matchbylanding") ~= "false" and db_portal.dest == data.dest then
+            if temp_lock[db_portal.cmd] then
+                ColourNote("yellow", "", "[ChaosMap] Removed temp lock for " .. db_portal.cmd)
+                temp_lock[db_portal.cmd] = nil
+            end
+            if backup_lock[db_portal.cmd] then
+                ColourNote("yellow", "", "[ChaosMap] Removed backup lock for " .. db_portal.cmd)
+                backup_lock[db_portal.cmd] = nil
+            end
+        end
+    end
+end
+
+local function save_portals()
+    SetVariable("chaos_portals", json.encode(chaos_portals))
+    SetVariable("temp_lock", json.encode(temp_lock))
+    SetVariable("backup_lock", json.encode(backup_lock))
+end
+
+-- [x] click
+function CM_Delete(id)
+    if not chaos_portals[id] then
+        redraw_if_open()
+        return
+    end
+    if not confirmed(id) then return end
+    remove_portal(id)
+    save_portals()
+    redraw_if_open()
+end
+
+-- [ Delete All Unmapped ] click
+function CM_DeleteUnmapped()
+    read_db_portals()      -- so a portal mapped since the list opened is kept
+    if #unmapped_ids() == 0 then
+        pending = nil
+        ColourNote("white", "", "[ChaosMap] No unmapped portals to delete.")
+        redraw_if_open()
+        return
+    end
+    if not confirmed("unmapped") then return end
+    local ids = unmapped_ids()
+    for _, id in ipairs(ids) do
+        remove_portal(id)
+    end
+    save_portals()
+    ColourNote("yellow", "", "[ChaosMap] Deleted " .. #ids .. " unmapped portal(s).")
+    redraw_if_open()
+end
+
+-- chaosmap delete keyword1 keyword2 ...
+function delete_alias(name, line, wc)
+    local any = false
+    for word in string.gmatch(wc[1], "[^%s,]+") do
+        local want = string.lower(word)
+        local matches = {}
+        for id, data in pairs(chaos_portals) do
+            if want == string.lower(id) or want == string.lower(data.id or "") then
+                table.insert(matches, id)
+            end
+        end
+        for _, id in ipairs(matches) do
+            remove_portal(id)
+            any = true
+        end
+        if #matches == 0 then
+            ColourNote("white", "", "[ChaosMap] No portal with id '" .. word .. "'. Use 'chaosmap list' to see portals.")
+        end
+    end
+
+    if any then
+        save_portals()
+        redraw_if_open()
+    end
+end
+
+function deleteall_alias(name, line, wc)
+    if wc[1] == "confirm" then
+        chaos_portals = {}
+        SetVariable("chaos_portals", "{}")
+        
+        zone_ids = {}
+        SetVariable("zone_ids", "{}")
+
+        temp_lock = {}
+        SetVariable("temp_lock", "{}")
+
+        backup_lock = {}
+        SetVariable("backup_lock", "{}")
+        
+        ColourNote("yellow", "", "[ChaosMap] Deleted all tracked portals.")
+        CM_Redraw()
+    else
+        ColourNote("white", "", "[ChaosMap] Are you sure you want to delete all of your tracked portals? Use 'chaosmap deleteall confirm'.")
+    end
+end
+
+function inventory_alias()
+    if running_inventory then
+        ColourNote("silver", "", "[ChaosMap] You're already locating portals in your inventory.")
+        return
+    end
+
+    SendNoEcho("invdata ansi")
+    EnableTrigger("invdata_header", true)
+    SendNoEcho("eqdata ansi")
+    EnableTrigger("eqdata_header", true)
+    
+    running_inventory = true
+    portal_locations = {}
+    invdata_container_queue = {}
+end
+
+function invdata_header()
+    EnableTrigger("invdata_header", false)
+    EnableTriggerGroup("invdata_body", true)
+end
+
+TypePortal = "20"
+TypeContainer = "11"
+function invdata_item(name, line, wc)
+    local id = wc[1]
+    local name = wc[3]
+    local item_type = wc[5]
+    
+    if item_type == TypePortal then
+        if name == ChaosName then
+            portal_locations[id] = {
+                loc = "inventory",
+            }
+        elseif name == GoldenName then
+            portal_locations[id] = {
+                loc = "inventory",
+                golden = true,
+            }
+        end
+    elseif item_type == TypeContainer then
+        queue_invdata_container(id)
+    end
+end
+
+function queue_invdata_container(id)
+    SendNoEcho("invdata " .. id .. " ansi")
+    table.insert(invdata_container_queue, id)
+    EnableTrigger("invdata_container_header", true)
+end
+
+function invdata_footer()
+    EnableTriggerGroup("invdata_body", false)
+end
+
+function eqdata_header()
+    EnableTrigger("eqdata_header", false)
+    EnableTriggerGroup("eqdata_body", true)
+end
+
+function eqdata_item(name, line, wc)
+    local id = wc[1]
+    local name = wc[3]
+    local item_type = wc[5]
+    
+    if item_type == TypePortal then
+        if name == ChaosName then
+            portal_locations[id] = {
+                loc = "inventory",
+            }
+        elseif name == GoldenName then
+            portal_locations[id] = {
+                loc = "inventory",
+                golden = true,
+            }
+        end
+    end
+end
+
+function eqdata_footer()
+    EnableTriggerGroup("eqdata_body", false)
+end
+
+function invdata_container_header(name, line, wc)
+    if not invdata_container_queue or wc[1] ~= invdata_container_queue[1] then
+        ColourNote("red", "", "[ChaosMap] Error trying to locate portals in your inventory.")
+        return
+    end
+    
+    table.remove(invdata_container_queue, 1)
+    current_invdata_container = wc[1]
+    
+    EnableTriggerGroup("invdata_container_body", true)
+end
+
+function invdata_container_item(name, line, wc)
+    local id = wc[1]
+    local name = wc[3]
+    local item_type = wc[5]
+    
+    if not current_invdata_container then
+        ColourNote("red", "", "[ChaosMap] Error trying to locate portals in your inventory.")
+        return
+    end
+
+    if item_type == TypePortal then
+        if name == ChaosName then
+            portal_locations[id] = {
+                loc = "container",
+                container = current_invdata_container,
+            }
+        elseif name == GoldenName then
+            portal_locations[id] = {
+                loc = "container",
+                container = current_invdata_container,
+                golden = true,
+            }
+        end
+    end
+end
+
+function invdata_container_footer()
+    EnableTriggerGroup("invdata_container_body", false)
+
+    if not invdata_container_queue or #invdata_container_queue == 0 then
+        EnableTrigger("invdata_container_header", false)
+        running_inventory = false
+        current_invdata_container = nil
+        invdata_container_queue = nil
+        
+        local found_count = 0
+        local untracked_count = 0
+        local container_count = 0
+        
+        for id, loc_data in pairs(portal_locations) do
+            found_count = found_count + 1
+            if not chaos_portals[id] then
+                untracked_count = untracked_count + 1
+            end
+            if loc_data.loc == "container" then
+                container_count = container_count + 1
+            end
+        end
+        ColourNote("white", "", "[ChaosMap] Found " .. found_count .. " chaos portals, " .. untracked_count .. " untracked, " .. container_count .. " in container(s).")
+        if untracked_count > 0 then
+            ColourNote("white", "", "  Use 'chaosmap next' to use and track an untracked portal,")
+            ColourNote("white", "", "  or 'chaosmap all' to use all of your untracked chaos portals, one after the other.")
+            ColourNote("yellow", "", "  WARNING: Be careful of portals that land in aggro rooms.")
+        end
+        
+        SetVariable("portal_locations", json.encode(portal_locations))
+    end
+end
+
+function next_alias()
+    do_all = false
+    use_next()
+end
+
+function all_alias()
+    do_all = true
+    use_next()
+end
+
+function cancel_all()
+    if do_all then
+        do_all = false
+        ColourNote("red", "", "[ChaosMap] Cancelling 'chaosmap all'.")
+    else
+        ColourNote("white", "", "[ChaosMap] You aren't running 'chaosmap all'.")
+    end
+end
+
+function matchbylanding_alias()
+    if GetVariable("matchbylanding") == "false" then
+        ColourNote("aqua", "", "[ChaosMap] Now matching chaos portals to mapper portals by landing room.")
+        SetVariable("matchbylanding", "true")
+    else
+        ColourNote("yellow", "", "[ChaosMap] No longer matching chaos portals to mapper portals by landing room.")
+        SetVariable("matchbylanding", "false")
+    end
+end
+
+function use_next()
+    if not portal_locations then
+        do_all = false
+        ColourNote("white", "", "[ChaosMap] Use 'chaosmap inventory' first to locate portals in your inventory.")
+        return
+    end
+    
+    local portal_id
+    local portal_location
+    for id, loc_data in pairs(portal_locations) do
+        if not chaos_portals[id] then
+            if not portal_id or loc_data.loc == "inventory" or portal_location.loc == "container" then
+                portal_id = id
+                portal_location = loc_data
+            end
+        end
+    end
+    
+    if portal_id then
+        if portal_location.loc == "container" then
+            Send("get " .. portal_id .. " " .. portal_location.container)
+            Send("wear " .. portal_id)
+            Send("enter")
+            Send("remove " .. portal_id)
+            Send("put " .. portal_id .. " " .. portal_location.container)
+        elseif portal_location.loc == "inventory" then
+            Send("wear " .. portal_id)
+            Send("enter")
+        else
+            ColourNote("red", "", "[ChaosMap] ERROR: Invalid item location type: " .. portal_location.loc)
+        end
+    else
+        ColourNote("white", "", "[ChaosMap] Already tracking all the portals in your inventory!")
+    end
+end
+
+function gq_alias(name, line, wc)
+    read_db_portals()
+    enable_chaos(wc[1] == "end")
+end
+
+function enable_chaos(enable)
+    local count = 0
+    local handled = {}
+    
+    -- Enable/disable mapped portals
+    for id, data in pairs(chaos_portals) do
+        if not data.golden then
+            count = count + enable_id(id, data.dest, enable)
+            handled[id] = true
+        end
+    end
+
+    -- Enable/disable unmapped portals
+    for id, data in pairs(portal_locations) do
+        if not data.golden and not handled[id] then
+            count = count + enable_id(id, nil, enable)
+            handled[id] = true
+        end
+    end
+    
+    if count > 0 then
+        SetVariable("temp_lock", json.encode(temp_lock))
+        SetVariable("backup_lock", json.encode(backup_lock))
+    end
+    
+    if count == 0 then
+        ColourNote("white", "", "[ChaosMap] No portals modified.")
+    elseif enable then
+        ColourNote("aqua", "", "[ChaosMap] Re-enabled " .. count .. " chaos portals.")
+    else
+        ColourNote("yellow", "", "[ChaosMap] Temporarily disabled " .. count .. " chaos portals.")
+    end
+end
+
+function enable_id(id, dest, enable)
+    local count = 0
+    
+    for _, db_portal in ipairs(db_portals) do
+        if string.find(db_portal.cmd, id, 1, true) or GetVariable("matchbylanding") ~= "false" and db_portal.dest == dest then
+            local temp = temp_lock[db_portal.cmd]
+            local backup = backup_lock[db_portal.cmd]
+            
+            if not enable and (temp or db_portal.lock) <= 291 then
+                Execute(";mapper fullcexit {" .. db_portal.cmd .. "} * " .. db_portal.dest .. " 300")
+                
+                temp_lock[db_portal.cmd] = 300
+                backup_lock[db_portal.cmd] = (db_portal.lock or 0)
+                
+                count = count + 1
+            elseif enable and backup and (temp and temp ~= backup or not temp and db_portal.lock and db_portal.lock ~= backup) then
+                Execute(";mapper fullcexit {" .. db_portal.cmd .. "} * " .. db_portal.dest .. " " .. backup)
+                
+                temp_lock[db_portal.cmd] = nil
+                
+                count = count + 1
+            end
+        end
+    end
+    
+    return count
+end
+
+function add_commas(number_str)
+    local formatted = number_str
+    while true do
+        local k
+        formatted, k = string.gsub(formatted, "^(-?%d+)(%d%d%d)", '%1,%2')
+        if k == 0 then
+            break
+        end
+    end
+    return formatted
+end
+
+----------------------- Plugin Update Code -----------------------
+-- Code taken from Durel's dinv plugin, originally via Crowley
+
+plugin_url = "https://sethbling.s3.us-west-2.amazonaws.com/Downloads/Aardwolf/plugins/aard_chaosmap.xml"
+SetVariable("DownloadURL", plugin_url)
+plugin_protocol = "HTTPS"
+plugin_prefix = "[ChaosMap]"
+
+function update_check_alias()
+    update_plugin("check")
+    ColourNote("white", "", plugin_prefix .. " Checking for updated version...")
+end
+
+function update_install_alias()
+    update_plugin("install")
+    ColourNote("white", "", plugin_prefix .. " Checking for and installing updated version...")
+end
+
+function reload_plugin()
+    local scriptPrefix = GetAlphaOption("script_prefix")
+    local retval
+
+    -- If the user has not already specified the script prefix for this version of mush, pick a
+    -- reasonable default value
+    if (scriptPrefix == "") then
+        scriptPrefix = "\\\\\\"
+        SetAlphaOption("script_prefix", scriptPrefix)
+    end
+
+    -- Tell mush to reload the plugin in one second.  We can't do it directly here because a
+    -- plugin can't unload itself.  Even if it could, how could it tell mush to load it again
+    -- if it weren't installed? 
+    retval = Execute(scriptPrefix.."DoAfterSpecial(0.1, \"ReloadPlugin('"..GetPluginID().."')\", sendto.script)")
+end
+
+function update_plugin(mode)
+    update_mode = mode
+
+    wait.make(get_plugin_file)
+end
+
+function get_plugin_file()
+    local urlThread = async.request(plugin_url, plugin_protocol)
+
+    if not urlThread then
+        note_error("Couldn't create async url request.")
+        return
+    end
+
+    local timeout = 10
+    local totTime = 0
+    while (urlThread:alive() and totTime < timeout) do
+        wait.time(0.1)
+        totTime = totTime + 0.1
+    end
+
+    local remoteRet, pluginData, status, headers, fullStatus = urlThread:join()
+
+    if not status then
+        ColourNote("red", "", plugin_prefix .. " Couldn't download plugin file. No status code.")
+        
+        return
+    end
+
+    if (status ~= 200) then
+        ColourNote("red", "", plugin_prefix .. " Plugin file request status code: " .. status .. ": " .. fullStatus)
+        return
+    end
+    
+    local currentVersion = GetPluginInfo(GetPluginID(), 19) or 0
+    local currentVerStr  = string.format("%1.3f", currentVersion)
+    local remoteVerStr   = string.match(pluginData, '%s%s+version="([0-9%.]+)"')
+    local remoteVersion  = tonumber(remoteVerStr or "") or 0
+
+    if remoteVersion == currentVersion then
+        ColourNote("white", "", plugin_prefix .. " You are running the most recent version (v" .. currentVerStr .. ")")
+    elseif (remoteVersion < currentVersion) then
+        ColourNote("white", "", plugin_prefix .. " You have a newer version than is publicly available. (v" .. currentVerStr .. ")")
+    elseif (update_mode == "check") then
+        ColourNote("white", "", plugin_prefix .. " You are running v" .. currentVerStr .. ", but there's a newer version v" .. remoteVerStr)
+    elseif (update_mode == "install") then
+        ColourNote("white", "", plugin_prefix .. " Updating plugin from version " .. currentVerStr .. " to version " .. remoteVerStr) 
+
+        local pluginFile = GetPluginInfo(GetPluginID(), 6)
+        local file = io.open(pluginFile, "wb")
+        file:write(pluginData)
+        file:close()
+        reload_plugin()
+    else
+        ColourNote("red", "", plugin_prefix .. " Invalid update mode: " .. update_mode)
+    end
+end
+----------------------- End Plugin Update Code -----------------------
+
+
+
+
+
+
+]]>
+</script>
+
+
+</muclient>
