@@ -775,7 +775,19 @@ end
 
 function report_attempts()
 	local msg = chan.."@Y>> @x075Winds of Fate @Y>> @RPedestal Shame Report: "
+	-- Most attempts first; ties stay in the order they first stepped up.
+	-- Sort a copy so the recorded attempts are left alone.
+	local ranked = {}
 	for i, p in ipairs(attempts) do
+		table.insert(ranked, {player = p.player, attempts = p.attempts, order = i})
+	end
+	table.sort(ranked, function(a, b)
+		if a.attempts ~= b.attempts then
+			return a.attempts > b.attempts
+		end
+		return a.order < b.order
+	end)
+	for i, p in ipairs(ranked) do
 		if i > 1 then
 			msg = msg.."@D, "
 		end
