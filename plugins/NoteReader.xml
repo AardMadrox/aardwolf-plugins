@@ -1,0 +1,350 @@
+<?xml version="1.0" encoding="iso-8859-1"?>
+<!DOCTYPE muclient>
+
+<muclient>
+<plugin
+   name="NoteReader"
+   author="Eric"
+   id="6e6f74657265616465723031"
+   language="Lua"
+   purpose="Clickable note list; clicked notes open in a miniwindow"
+   date_written="2026-12-25"
+   version="1.3"
+   save_state="y"
+>
+</plugin>
+
+<!--
+MAINTAINER NOTES
+  Rows of "note list" are reprinted as hyperlinks (original colours kept).
+  "INFO: New post #n in forum X ..." lines are clickable too. The forum is
+  part of the link ("Posts in the X forum :" supplies it for list rows).
+  Rows are not reprinted while Tallimos' Epic Calendar is running its own
+  hidden "note list". A click calls NR_Click (no command echo), which sends
+  "bo <forum>", then:
+      echo {nr <gen>}  /  note read <post#>  /  echo {/nr <gen>}
+  Everything between the two markers is gagged and shown in the window, so
+  nothing depends on the note's layout. Output paging is turned off with
+  Aardwolf telopt 102,53 while reading and back on at the end marker.
+  A removed note gets only a short error back, so a reply with fewer than
+  MIN_LINES non-blank lines echoes NOTE IS GONE! and opens no window.
+  Window recipe matches Keycheck's Keyring window.
+-->
+
+<triggers>
+  <trigger enabled="y" name="NR_Forum"
+    match="^Posts in the (.+?) forum :\s*$"
+    regexp="y" keep_evaluating="y" script="NR_Forum" sequence="100">
+  </trigger>
+  <trigger enabled="y" name="NR_Info"
+    match="^INFO: New post #(\d+) in forum (.+?) from \S+ Subj: .*$"
+    regexp="y" omit_from_output="y" script="NR_Info" sequence="15">
+  </trigger>
+  <trigger enabled="y" name="NR_Row"
+    match="^\|\s*(\d+)\|\d\d \w{3} \d\d:\d\d\|[^|]*\|.*\|\s*\d+\|\s*$"
+    regexp="y" omit_from_output="y" script="NR_Row" sequence="100">
+  </trigger>
+  <trigger enabled="y" name="NR_Begin"
+    match="^\{nr (\d+)\}$"
+    regexp="y" omit_from_output="y" script="NR_Begin" sequence="10">
+  </trigger>
+  <trigger enabled="y" name="NR_End"
+    match="^\{/nr (\d+)\}$"
+    regexp="y" omit_from_output="y" script="NR_End" sequence="10">
+  </trigger>
+  <trigger enabled="n" name="NR_Collect"
+    match="^.*$"
+    regexp="y" omit_from_output="y" script="NR_Collect" sequence="20">
+  </trigger>
+</triggers>
+
+<aliases>
+  <alias enabled="y" name="NR_Cmd"
+    match="^notereader(?:\s+(\d+)(?:\s+(.+?))?|\s+help)?\s*$"
+    regexp="y" script="NR_Cmd" sequence="100">
+  </alias>
+</aliases>
+
+<script>
+<![CDATA[
+
+local VERSION = "1.3"
+
+local CLR_TAG  = "#875FFF"   -- x099
+local CLR_NAME = "#00D7FF"   -- x045
+local CLR_MSG  = "#FFFFFF"
+local CLR_HI   = "#00FF87"   -- x048
+local CLR_WARN = "#FFAF00"
+
+local function NRNote(text, colour)
+  ColourTell(CLR_TAG,  "black", "[")
+  ColourTell(CLR_NAME, "black", "NoteReader")
+  ColourTell(CLR_TAG,  "black", "] ")
+  ColourNote(colour or CLR_MSG, "black", text)
+end
+
+-- ---------------- clickable lines ----------------
+local list_forum = nil     -- forum of the note list being printed
+
+-- Reprint a line as one hyperlink, keeping its colours.
+local function Link(num, forum, styles)
+  local arg = "nil"
+  local hint = "note read " .. num
+  if forum then
+    forum = forum:lower()
+    arg = string.format("%q", forum)
+    hint = "bo " .. forum .. ", " .. hint
+  end
+  -- "!!id:code" runs the function directly, so nothing is echoed
+  local action = "!!" .. GetPluginID() .. ":NR_Click(" .. num .. "," .. arg .. ")"
+  for _, s in ipairs(styles) do
+    Hyperlink(action, s.text, hint,
+              RGBColourToName(s.textcolour), RGBColourToName(s.backcolour),
+              false, true)       -- not a URL, no underline
+  end
+  Note("")
+end
+
+function NR_Forum(name, line, wildcards)
+  list_forum = wildcards[1]
+end
+
+-- True while Epic Calendar is silently reading the Epics note list.
+local EPICCAL_ID = "1d1e01d90f0e2983c358b32e"
+local function CalendarReading()
+  local on = GetPluginTriggerInfo(EPICCAL_ID, "EpicBlankGag", 8)
+  return on == true or on == 1
+end
+
+function NR_Row(name, line, wildcards, styles)
+  if CalendarReading() then return end   -- stays gagged
+  Link(wildcards[1], list_forum, styles)
+end
+
+function NR_Info(name, line, wildcards, styles)
+  Link(wildcards[1], wildcards[2], styles)
+end
+
+-- ---------------- window ----------------
+local gHaveWin = pcall(require, "themed_miniwindows")
+
+local WIN_ID        = "NoteReader_note"
+local WIN_FONT      = "Consolas"
+local WIN_FONT_SIZE = 13
+local WIN_MAX_H     = 400     -- same cap as Keycheck; longer notes scroll
+
+local gWin = nil
+
+local function ensureWin()
+  if not gHaveWin then return false end
+  if gWin and not (ThemedWindowClass and ThemedWindowClass.window_map
+                   and ThemedWindowClass.window_map[WIN_ID]) then
+    gWin = nil
+    pcall(WindowDelete, WIN_ID)
+  end
+  if not gWin then
+    local ok, w = pcall(ThemedTextWindow,
+      WIN_ID,
+      0, 0,            -- first-run position; after that it stays where dragged
+      700, 600,
+      "Note",
+      "center",
+      true,            -- temporary: title-bar close button
+      false,           -- resizeable
+      true,            -- scrollable
+      false, false,    -- selectable, copyable
+      false,           -- url_hyperlinks
+      false,           -- autowrap
+      WIN_FONT, WIN_FONT_SIZE,
+      WIN_FONT, WIN_FONT_SIZE,
+      2000,            -- max lines
+      nil,
+      true,            -- defer showing until drawn
+      false, nil,
+      "Close")
+    if not ok or not w then
+      gHaveWin = false
+      return false
+    end
+    gWin = w
+    -- bold body text, as in Keycheck
+    pcall(function()
+      local tr = gWin.textrect
+      WindowFont(tr.window, tr.font, WIN_FONT, WIN_FONT_SIZE, true, false, false, false, 0)
+      tr.font_height = WindowFontInfo(tr.window, tr.font, 1)
+      tr:setLineSpacing(tr.line_spacing)
+    end)
+    local prior = gWin.do_on_delete
+    gWin.do_on_delete = function(self)
+      if prior then prior(self) end
+      if gWin == self then gWin = nil end
+    end
+  end
+  return true
+end
+
+local function ShowNote(lines)
+  if not ensureWin() then
+    NRNote("Could not open the window (themed_miniwindows did not load).", CLR_WARN)
+    for _, styles in ipairs(lines) do
+      for _, s in ipairs(styles) do
+        ColourTell(RGBColourToName(s.textcolour), RGBColourToName(s.backcolour), s.text)
+      end
+      Note("")
+    end
+    return
+  end
+  gWin:clear(false)
+  for _, styles in ipairs(lines) do
+    local out = {}
+    for _, s in ipairs(styles) do
+      if s.text ~= "" then
+        out[#out + 1] = { text = s.text, textcolour = s.textcolour }
+      end
+    end
+    if #out == 0 then
+      out[1] = { text = " ", textcolour = ColourNameToRGB(CLR_MSG) }
+    end
+    gWin:add_text(out, false, {})
+  end
+
+  -- the Close button, under the note
+  local label = "[ Close ]"
+  gWin:add_text({ { text = " ", textcolour = ColourNameToRGB(CLR_MSG) } }, false, {})
+  gWin:add_text({ { text = label, textcolour = ColourNameToRGB(CLR_HI) } }, false,
+                { { start = 1, stop = #label, text = "NR_CloseClick()", label = "Close this window" } })
+
+  pcall(function() gWin:fit_contents(2000, WIN_MAX_H) end)
+  pcall(function() gWin:set_scroll(1) end)    -- start at the top of the note
+  gWin:draw()
+  gWin:show()
+  pcall(WindowSetZOrder, WIN_ID, 99999)
+  pcall(Repaint)
+end
+
+-- hide from a timer, not from inside the link click
+function NR_CloseClick()
+  DoAfterSpecial(0.1, "NR_Close()", sendto.script)
+end
+
+function NR_Close()
+  if gWin and not pcall(function() gWin:hide() end) then
+    WindowShow(WIN_ID, false)
+  end
+  pcall(Repaint)
+end
+
+-- ---------------- reading a note ----------------
+local TIMEOUT = 10
+local MIN_LINES = 4   -- a real note (header + text) is at least this long
+
+local job = nil        -- { num, gen, lines }
+local waiting = nil    -- a note clicked while another was still loading
+local gen = 0
+
+-- Aardwolf telopt 102,53: output paging on (1) / off (2); pagesize is kept
+local function Paging(on)
+  SendPkt(string.char(255, 250, 102, 53, on and 1 or 2, 255, 240))
+end
+
+local function Finish()
+  job = nil
+  EnableTrigger("NR_Collect", false)
+  Paging(true)
+end
+
+local function Read(num, forum)
+  gen = gen + 1
+  job = { num = num, gen = gen, lines = {} }
+  Paging(false)
+  if forum then SendNoEcho("bo " .. forum) end   -- before the marker, so it shows
+  SendNoEcho("echo {nr " .. gen .. "}")
+  SendNoEcho("note read " .. num)
+  SendNoEcho("echo {/nr " .. gen .. "}")
+  DoAfterSpecial(TIMEOUT, "NR_Timeout(" .. gen .. ")", sendto.script)
+end
+
+local function Next()
+  local w = waiting
+  waiting = nil
+  if w then Read(w.num, w.forum) end
+end
+
+function NR_Timeout(g)
+  if job and job.gen == tonumber(g) then
+    local num = job.num
+    Finish()
+    NRNote("No reply reading note " .. num .. ". Click it again.", CLR_WARN)
+    Next()
+  end
+end
+
+function NR_Begin(name, line, wildcards)
+  if job and job.gen == tonumber(wildcards[1]) then
+    EnableTrigger("NR_Collect", true)
+  end
+end
+
+function NR_Collect(name, line, wildcards, styles)
+  if not job then return end
+  if line:find("^%[%d+/%d+ HP ") then return end    -- prompt
+  if line == "" and #job.lines == 0 then return end
+  job.lines[#job.lines + 1] = (line == "") and {} or styles
+end
+
+function NR_End(name, line, wildcards)
+  if not job or job.gen ~= tonumber(wildcards[1]) then return end
+  local lines = job.lines
+  Finish()
+  while #lines > 0 and #lines[#lines] == 0 do table.remove(lines) end
+  local filled = 0
+  for _, styles in ipairs(lines) do
+    if #styles > 0 then filled = filled + 1 end
+  end
+  if filled < MIN_LINES then
+    NRNote("NOTE IS GONE!", CLR_WARN)
+  else
+    ShowNote(lines)
+  end
+  Next()
+end
+
+-- ---------------- commands ----------------
+function NR_Click(num, forum)
+  if job then
+    waiting = { num = num, forum = forum }   -- only the latest click is kept
+  else
+    Read(num, forum)
+  end
+end
+
+function NR_Cmd(name, line, wildcards)
+  local arg = wildcards[1] or ""
+  local num = tonumber(arg)
+  local forum = wildcards[2]
+  if forum == "" or forum == false then forum = nil end
+  if not num then
+    NRNote("v" .. VERSION .. ": click a note list row or a new post line, or type notereader <post#> [forum].")
+    return
+  end
+  NR_Click(num, forum)
+end
+
+function OnPluginInstall()
+  NRNote("v" .. VERSION .. " loaded. Click any row of note list to read it.")
+end
+
+function OnPluginDisable()
+  if job then Finish() end
+  NR_Close()
+end
+
+function OnPluginClose()
+  if job then Finish() end
+  if gWin then pcall(WindowDelete, WIN_ID) end
+end
+
+]]>
+</script>
+
+</muclient>
