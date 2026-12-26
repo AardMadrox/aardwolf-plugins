@@ -31,6 +31,8 @@ self-contained `.xml` file in the [`plugins/`](plugins/) folder.
 | **MadButt** | Written by **Kelaire**. A miniwindow of clickable command buttons, with 40 button sets you can switch between (`mb1` to `mb40`, or click a button that does it). A new install comes with two sets ready to go: **mb2, Default**, with buttons for quests and campaigns (`xcp`, `nx`, `kk`, `cpr`, `ht`), walking and a few placeholders to point at your own spellup, heal and attack aliases, and **mb1**, a two-column menu of buttons that jump to mb2 through mb20. Sets 3 to 40 start empty for your own. `mb config` opens a window to edit a whole set at once, `madbutt copyset 2 5` copies one set over another, `madbutt setname` names a set, and `madbutt help` lists everything. |
 | **GenieMaze** | A version of the old genie maze plugin, this one when tested via "llook" in N S W E U will tally the order and report on GT.
 
+| **NoteReader** | Click on new notes, or in note list to open the note in a miniwin
+
 
 ## Easiest way to install & stay updated: the Plugin Manager
 
